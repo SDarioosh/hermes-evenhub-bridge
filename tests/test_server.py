@@ -221,3 +221,17 @@ async def test_hello_ok_advertises_models_and_routes_model_frames():
         assert ("model", "g2", "gemini", "g3") in ad.calls
     finally:
         await srv.stop()
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_ping_keeps_idle_socket_talking(monkeypatch):
+    from hermes_evenhub_bridge import server as server_mod
+    monkeypatch.setattr(server_mod, "HEARTBEAT_SECONDS", 0.05)
+    srv, reg, ad, port = await _serve()
+    try:
+        async with await _hello(port) as ws:
+            await asyncio.wait_for(ws.recv(), 2)  # hello.ok
+            ping = json.loads(await asyncio.wait_for(ws.recv(), 2))
+            assert ping == {"t": "ping"}
+    finally:
+        await srv.stop()

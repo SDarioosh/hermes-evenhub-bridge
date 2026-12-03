@@ -2,6 +2,7 @@ import pytest as _pytest
 _pytest.importorskip("gateway")  # gateway-dependent module
 pytestmark = _pytest.mark.gateway
 
+import asyncio
 import json
 import pytest
 from gateway.config import PlatformConfig
@@ -88,3 +89,56 @@ async def test_expired_wait_does_not_swallow_chat_text(tmp_path, monkeypatch):
     a._awaiting_models["g2"] = 0.0  # long past
     await a.send("g2", "reply")
     assert ws.sent[-1] == {"t": "assistant.delta", "text": "reply"}
+
+
+def _busy(a):
+    key = a._session_key_for(a._source_for("g2"))
+    a._active_sessions[key] = object()
+
+
+@pytest.mark.asyncio
+async def test_models_list_while_busy_answers_without_dispatch(tmp_path, monkeypatch):
+    a, ws, commands = _adapter(tmp_path, monkeypatch)
+    _busy(a)
+    await a.on_models_list("g2")
+    assert commands == []
+    assert ws.sent[-1]["t"] == "models" and ws.sent[-1]["providers"] == []
+    assert "still answering" in ws.sent[-1]["note"]
+    # The running turn's reply stays chat text.
+    await a.send("g2", "turn reply")
+    assert ws.sent[-1] == {"t": "assistant.delta", "text": "turn reply"}
+
+
+@pytest.mark.asyncio
+async def test_model_set_while_busy_is_refused(tmp_path, monkeypatch):
+    a, ws, commands = _adapter(tmp_path, monkeypatch)
+    _busy(a)
+    await a.on_model_set("g2", "gemini", "gemini-3-pro")
+    assert commands == []
+    assert ws.sent[-1]["t"] == "model" and ws.sent[-1]["ok"] is False
+
+
+@pytest.mark.asyncio
+async def test_new_turn_clears_pending_model_waits(tmp_path, monkeypatch):
+    a, ws, _ = _adapter(tmp_path, monkeypatch)
+    await a.on_model_set("g2", "gemini", "gemini-3-pro")
+    await a.on_models_list("g2")
+
+    class Store:
+        def get_or_create_session(self, source, force_new=False):
+            from datetime import datetime
+            from gateway.session import SessionEntry
+            now = datetime.now()
+            return SessionEntry(session_key="k", session_id="s", created_at=now, updated_at=now,
+                                display_name="S", input_tokens=0, output_tokens=0)
+
+    a.set_session_store(Store())
+
+    async def fake_handle(event):
+        pass
+
+    monkeypatch.setattr(a, "handle_message", fake_handle)
+    monkeypatch.setattr(a, "_emit_done_when_idle", lambda *_a: asyncio.sleep(0))
+    await a.on_text("g2", "hello")
+    await a.send("g2", "answer")
+    assert ws.sent[-1] == {"t": "assistant.delta", "text": "answer"}

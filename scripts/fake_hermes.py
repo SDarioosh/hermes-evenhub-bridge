@@ -77,6 +77,9 @@ class FakeStore:
                    {"role": "assistant", "content": "Tacos, pasta, or a stir fry."}],
         }
         self.sessions = [_entry("s1", "Deploy status", 120), _entry("s2", "Groceries", 7200)]
+        # FAKE_SESSIONS=40 adds older chats, to page through a long list.
+        for i in range(int(os.environ.get("FAKE_SESSIONS", "0"))):
+            self.sessions.append(_entry(f"old{i}", f"Older chat {i + 1}", 86_400 * (i + 1)))
         self._db = FakeDB(self)
         self.n = 0
 
@@ -129,7 +132,15 @@ class FakeHermes:
 
 
 class FakeTranscriber:
+    def __init__(self):
+        self.calls = 0
+
     def transcribe(self, pcm: bytes) -> str:
+        # FAKE_ASR_FAIL_EVERY=2 makes every 2nd transcription raise, as a broken ASR would.
+        self.calls += 1
+        every = int(os.environ.get("FAKE_ASR_FAIL_EVERY", "0"))
+        if every and self.calls % every == 0:
+            raise RuntimeError("fake ASR failure")
         return "What is the status of my projects?"
 
 
@@ -143,7 +154,8 @@ async def main() -> None:
     adapter.set_session_store(FakeStore())
     hermes = FakeHermes(adapter)
     adapter.handle_message = hermes.handle  # bypass the real gateway
-    adapter._get_transcriber = lambda: FakeTranscriber()
+    transcriber = FakeTranscriber()
+    adapter._get_transcriber = lambda: transcriber
     adapter._ensure_home_channel = lambda chat_id: None
     await adapter._server.start("127.0.0.1")
     print(f"fake Hermes bridge on ws://127.0.0.1:{adapter.bound_port} (token: dev)", flush=True)

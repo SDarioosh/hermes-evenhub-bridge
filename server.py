@@ -4,6 +4,7 @@ client frames to the adapter. Streaming OUT is push-driven by the adapter via
 the ConnectionRegistry, not pulled here."""
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hmac
 import logging
@@ -20,10 +21,14 @@ log = logging.getLogger("hermes-evenhub-bridge")
 # Cap buffered PCM per audio.start stream so an authenticated client can't OOM the
 # gateway by flooding binary frames. ~8 MiB ≈ 4 min of 16 kHz mono 16-bit PCM.
 # Override via EVENHUB_MAX_PCM_BYTES (also lets tests use a tiny cap).
+_MAX_PCM_BYTES = int(os.environ.get("EVENHUB_MAX_PCM_BYTES", 8 * 1024 * 1024))
+
 # Optional features the glasses app may use; it hides any UI the bridge lacks.
 CAPS = {"models": True}
 
-_MAX_PCM_BYTES = int(os.environ.get("EVENHUB_MAX_PCM_BYTES", 8 * 1024 * 1024))
+# The glasses app drops a socket that has been silent for 45 s, so an idle connection (or a
+# long tool call) must still carry an app-level frame. WebSocket pings don't reach the app.
+HEARTBEAT_SECONDS = float(os.environ.get("EVENHUB_HEARTBEAT_SECONDS", 20))
 
 
 class BridgeServer:
@@ -71,6 +76,7 @@ class BridgeServer:
         chat_id = hello.get("device") or "g2"
         self._registry.register(chat_id, ws)
         self._adapter.refresh_status()
+        heartbeat = asyncio.create_task(self._heartbeat(ws))
         try:
             await ws.send(P.hello_ok(active=self._adapter_active(chat_id), caps=CAPS))
             pcm: bytearray | None = None
@@ -105,8 +111,16 @@ class BridgeServer:
                     log.exception("adapter dispatch failed for %s (%s)", chat_id, t)
                     await ws.send(P.error("internal error"))
         finally:
+            heartbeat.cancel()
             self._registry.unregister(chat_id, ws)
             self._adapter.refresh_status()
+
+    @staticmethod
+    async def _heartbeat(ws) -> None:
+        with contextlib.suppress(Exception):
+            while True:
+                await asyncio.sleep(HEARTBEAT_SECONDS)
+                await ws.send(P.ping())
 
     async def _dispatch(self, ws, chat_id, msg, snapshot):
         """Route one client frame to the adapter. PCM lifecycle is managed by

@@ -133,3 +133,20 @@ async def test_get_transcriber_records_active_name_in_status(tmp_path, monkeypat
     asr_updates = [f for f in recorded if "asr_active" in f]
     assert asr_updates, "status.update was never called with asr_active"
     assert asr_updates[-1]["asr_active"] == "whisper-tiny"
+
+
+@pytest.mark.asyncio
+async def test_on_audio_failure_sends_a_readable_error(tmp_path, monkeypatch):
+    class Broken:
+        def transcribe(self, pcm): raise RuntimeError("model file missing")
+        def close(self): ...
+
+    a = _adapter(tmp_path)
+    a._transcriber = Broken()
+    a._active_name = "fake"
+    monkeypatch.setattr("hermes_evenhub_bridge.adapter.resolve_active_name",
+                        lambda cfg: "fake", raising=False)
+    ws = FakeWS(); a._registry.register("g2", ws)
+    await a.on_audio("g2", b"\x01\x02")
+    assert ws.sent[-1] == {"t": "error", "msg": "couldn't transcribe that, tap to try again"}
+    assert not any(m["t"] == "transcript" for m in ws.sent)
