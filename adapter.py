@@ -32,6 +32,7 @@ HISTORY_MAX_CHARS = 12_000
 SESSION_LIST_LIMIT = 250
 # How long a models.list / model.set waits for the gateway's /model reply.
 MODEL_REPLY_WAIT_SECONDS = 30.0
+BUSY_NOTE = "Hermes is still answering. Change the model when it's done."
 
 
 class EvenG2Adapter(BasePlatformAdapter):
@@ -395,7 +396,14 @@ class EvenG2Adapter(BasePlatformAdapter):
             chat_id, P.models(current_model, current_provider, rows))
         return SendResult(success=True, message_id="g2")
 
+    def _is_busy(self, chat_id: str) -> bool:
+        return self._session_key_for(self._source_for(chat_id)) in self._active_sessions
+
     async def on_models_list(self, chat_id: str) -> None:
+        if self._is_busy(chat_id):
+            # Hermes refuses /model mid-turn, and the wait would capture the turn's own reply.
+            await self._registry.send_frame(chat_id, P.models("", "", [], note=BUSY_NOTE))
+            return
         self._awaiting_models[chat_id] = time.monotonic() + MODEL_REPLY_WAIT_SECONDS
         await self._dispatch_command(chat_id, "/model")
 
@@ -404,6 +412,9 @@ class EvenG2Adapter(BasePlatformAdapter):
         # Both go into a slash command line: refuse anything that could add a flag or word.
         if not (valid_model_arg(provider) and valid_model_arg(model)):
             await self._registry.send_frame(chat_id, P.model_result(False, "invalid model"))
+            return
+        if self._is_busy(chat_id):
+            await self._registry.send_frame(chat_id, P.model_result(False, BUSY_NOTE))
             return
         self._awaiting_model_set[chat_id] = time.monotonic() + MODEL_REPLY_WAIT_SECONDS
         # --session: this chat route only, never config.yaml. The pin follows the glasses
@@ -430,6 +441,9 @@ class EvenG2Adapter(BasePlatformAdapter):
             log.warning("could not persist %s: %s", env_key, e)
 
     async def on_text(self, chat_id: str, text: str) -> None:
+        # A new turn's reply is chat text, never the answer to an earlier /model.
+        self._awaiting_models.pop(chat_id, None)
+        self._awaiting_model_set.pop(chat_id, None)
         self._ensure_home_channel(chat_id)
         source = self._source_for(chat_id)
         entry = self._session_store.get_or_create_session(source)
@@ -492,6 +506,12 @@ class EvenG2Adapter(BasePlatformAdapter):
             loop = asyncio.get_running_loop()
             text = await loop.run_in_executor(
                 None, self._get_transcriber().transcribe, pcm)
+        except Exception:
+            log.exception("transcription failed for %s", chat_id)
+            # Say what failed: the app leaves "transcribing…" on any error frame.
+            await self._registry.send_frame(
+                chat_id, P.error("couldn't transcribe that, tap to try again"))
+            return
         finally:
             self._status.update(mic="idle")
         await self._registry.send_frame(chat_id, P.transcript(text))

@@ -79,5 +79,9 @@ def turn_done():
     return json.dumps({"t": "turn.done"})
 
 
+def ping():
+    return json.dumps({"t": "ping"})
+
+
 def error(msg):
     return json.dumps({"t": "error", "msg": msg})

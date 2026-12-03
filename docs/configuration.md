@@ -7,6 +7,7 @@ All configuration is environment variables (in `~/.hermes/.env` or the gateway e
 | `EVENHUB_BRIDGE_TOKEN` | — (**required**) | Shared pairing secret; the hello handshake is rejected without it. Treat it like a root credential — see [SECURITY.md](../SECURITY.md). |
 | `EVENHUB_BRIDGE_HOST` | `0.0.0.0` | WebSocket bind host. |
 | `EVENHUB_BRIDGE_PORT` | `8765` | WebSocket bind port. |
+| `EVENHUB_HEARTBEAT_SECONDS` | `20` | Interval of the app-level `ping` frame; keep it well under the app's 45 s idle watchdog. |
 | `EVENHUB_BRIDGE_NET` | `both` | Reachability mode: `both` \| `tailnet` \| `lan`. |
 | `EVENHUB_BRIDGE_PUBLIC_URL` | — | Preferred companion-app URL, normally written by setup after Tailscale Serve succeeds. |
 | `EVENHUB_BRIDGE_SERVE_PORT` | `8443` | HTTPS/WSS port used by `tailscale serve`. |
