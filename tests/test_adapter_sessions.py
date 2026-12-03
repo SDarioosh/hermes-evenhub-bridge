@@ -45,7 +45,9 @@ def _entry(sid, name, inp, out, updated=None):
 
 
 class FakeStore:
-    def __init__(self, messages=None, titles=None, rich_sessions=None):
+    def __init__(self, messages=None, titles=None, rich_sessions=None, routed=True):
+        # Like Hermes's store: switch_session refuses a route with no entry yet.
+        self.routed = routed
         self.switched = None
         self.reset = None
         self._db = FakeDB(messages, titles, rich_sessions)
@@ -56,12 +58,17 @@ class FakeStore:
             _entry("s2", "Two", 0, 0, datetime.fromtimestamp(1)),
         ]
     def switch_session(self, session_key, target_session_id):
+        if not self.routed:
+            return None
+        if isinstance(target_session_id, str) and target_session_id.startswith("boom"):
+            raise RuntimeError("store failure")
         self.switched = (session_key, target_session_id)
         return _entry(target_session_id, "Switched", 0, 0)
     def reset_session(self, session_key, display_name=None):
         self.reset = (session_key, display_name)
         return _entry("new1", display_name or "New session", 0, 0)
     def get_or_create_session(self, source, force_new=False):
+        self.routed = True
         return _entry("created1", "Created", 0, 0)
 
 
@@ -205,6 +212,46 @@ async def test_sessions_switch_reports_history_load_failure(tmp_path):
     await a.on_sessions_switch("g2", "s2")
 
     assert ws.sent[-1] == {"t": "history", "id": "s2", "items": [], "ok": False}
+
+
+@pytest.mark.asyncio
+async def test_sessions_switch_on_a_fresh_device_creates_the_route_first(tmp_path):
+    a = _adapter(tmp_path)
+    a.set_session_store(FakeStore(routed=False))
+    ws = FakeWS(); a._registry.register("g2", ws)
+
+    await a.on_sessions_switch("g2", "s2")
+
+    assert a._session_store.switched[1] == "s2"
+    assert a._session_by_chat["g2"] == "s2"
+    assert [m["t"] for m in ws.sent] == ["active", "history"]
+
+
+@pytest.mark.asyncio
+async def test_sessions_switch_resends_a_streaming_reply_from_its_start(tmp_path):
+    a = _adapter(tmp_path)
+    ws = FakeWS(); a._registry.register("g2", ws)
+    await a.send("g2", "Partial")
+
+    await a.on_sessions_switch("g2", "s1")  # the app reloads after a reconnect
+    await a.edit_message("g2", "g2", "Partial answer")
+
+    assert ws.sent[-1] == {"t": "assistant.delta", "text": "Partial answer"}
+
+
+@pytest.mark.asyncio
+async def test_sessions_switch_failure_is_reported_not_left_loading(tmp_path):
+    a = _adapter(tmp_path)
+    a._session_by_chat["g2"] = "s1"
+    ws = FakeWS(); a._registry.register("g2", ws)
+
+    await a.on_sessions_switch("g2", "boom1")
+
+    assert ws.sent == [
+        {"t": "error", "msg": "couldn't open that chat"},
+        {"t": "history", "id": "boom1", "items": [], "ok": False},
+    ]
+    assert a._session_by_chat["g2"] == "s1"
 
 
 def test_ensure_home_channel_sets_and_persists(tmp_path, monkeypatch):

@@ -73,12 +73,16 @@ class BridgeServer:
             with contextlib.suppress(Exception):
                 await ws.close(code=1008, reason="unauthorized")
             return
-        chat_id = hello.get("device") or "g2"
+        device = hello.get("device")
+        # The device name keys the connection and the Hermes chat route: a string, or "g2".
+        chat_id = device if isinstance(device, str) and 0 < len(device) <= 64 else "g2"
         self._registry.register(chat_id, ws)
         self._adapter.refresh_status()
         heartbeat = asyncio.create_task(self._heartbeat(ws))
         try:
-            await ws.send(P.hello_ok(active=self._adapter_active(chat_id), caps=CAPS))
+            # busy: a turn is still running, so a reconnecting app keeps waiting for turn.done.
+            await ws.send(P.hello_ok(active=self._adapter_active(chat_id), caps=CAPS,
+                                     busy=self._adapter_busy(chat_id)))
             pcm: bytearray | None = None
             async for raw in ws:
                 if isinstance(raw, (bytes, bytearray)):
@@ -155,6 +159,13 @@ class BridgeServer:
                 await ws.send(P.error("bad message"))
             else:
                 await self._adapter.on_model_set(chat_id, provider, model)
+
+    def _adapter_busy(self, chat_id: str) -> bool:
+        is_busy = getattr(self._adapter, "_is_busy", None)
+        try:
+            return bool(is_busy(chat_id)) if callable(is_busy) else False
+        except Exception:
+            return False
 
     def _adapter_active(self, chat_id: str) -> str:
         return getattr(self._adapter, "_session_by_chat", {}).get(chat_id, "")

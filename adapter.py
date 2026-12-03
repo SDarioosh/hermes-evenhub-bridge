@@ -33,6 +33,7 @@ SESSION_LIST_LIMIT = 250
 # How long a models.list / model.set waits for the gateway's /model reply.
 MODEL_REPLY_WAIT_SECONDS = 30.0
 BUSY_NOTE = "Hermes is still answering. Change the model when it's done."
+SWITCH_FAILED = "couldn't open that chat"
 
 
 class EvenG2Adapter(BasePlatformAdapter):
@@ -182,11 +183,25 @@ class EvenG2Adapter(BasePlatformAdapter):
     async def on_sessions_switch(self, chat_id: str, target_id: str) -> None:
         source = self._source_for(chat_id)
         session_key = self._session_key_for(source)
-        self._session_store.switch_session(session_key, target_id)
+        try:
+            # switch_session refuses (returns None) when this route has no entry yet, as on
+            # a device that has never chatted. Hermes's /resume creates it first; so do we.
+            self._session_store.get_or_create_session(source)
+            switched = self._session_store.switch_session(session_key, target_id)
+        except Exception:
+            log.exception("session switch to %s failed for %s", target_id, chat_id)
+            switched = None
+        if switched is None:
+            await self._registry.send_frame(chat_id, P.error(SWITCH_FAILED))
+            await self._registry.send_frame(chat_id, P.history(target_id, [], ok=False))
+            return
         self._session_by_chat[chat_id] = target_id
         await self._registry.send_frame(chat_id, P.active(target_id))
         items, ok = self._history_items(target_id)
         await self._registry.send_frame(chat_id, P.history(target_id, items, ok=ok))
+        # The app replaced its view with this history, so a reply still streaming (as after a
+        # reconnect) resends from its start rather than from where the old view left off.
+        self._registry.stream_state(chat_id).reset()
 
     @staticmethod
     def _content_text(content: Any) -> str:

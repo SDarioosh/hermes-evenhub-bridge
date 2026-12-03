@@ -15,7 +15,7 @@ audio stream). Every frame has a `t` (type) field.
 | `text` | `text` | A typed/confirmed message → starts a turn. |
 | `stop` | — | Interrupt the current turn (`/stop`). |
 | `sessions.list` | — | Request the session list. |
-| `sessions.switch` | `id` | Switch the active session. |
+| `sessions.switch` | `id` | Switch the active session. Answered by `active` + `history`, or by `error` + `history` with `ok=false` when Hermes refuses the switch. Switching to the session already open reloads its history (the app does this after a reconnect). |
 | `sessions.new` | — | Start a new session (`/new`). |
 | `audio.start` / `audio.stop` | — | Bracket a PCM stream; raw binary frames in between are the audio. |
 | `models.list` | — | Ask for the model choices (runs Hermes's `/model`; answered by `models`). |
@@ -25,7 +25,7 @@ audio stream). Every frame has a `t` (type) field.
 
 | Frame | Payload | Meaning |
 |---|---|---|
-| `hello.ok` | `active`, `caps` | Handshake accepted. `caps.models: true` means `models.list` / `model.set` are supported. |
+| `hello.ok` | `active`, `caps`, `busy` | Handshake accepted. `caps.models: true` means `models.list` / `model.set` are supported. `busy: true` means a turn is still running for this device (a reconnect mid-reply), so its `turn.done` is still to come. |
 | `assistant.delta` | `text` | Append-only chunk of the reply. |
 | `tool.start` / `tool.end` | `name`, `ok` | A tool began / finished. |
 | `turn.done` | — | The turn is complete (the gateway's per-turn guard cleared). |
