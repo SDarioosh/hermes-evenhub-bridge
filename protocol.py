@@ -21,8 +21,8 @@ def parse_client(raw: str) -> dict:
     return m
 
 
-def hello_ok(active, caps=None):
-    return json.dumps({"t": "hello.ok", "caps": caps or {}, "active": active})
+def hello_ok(active, caps=None, busy=False):
+    return json.dumps({"t": "hello.ok", "caps": caps or {}, "active": active, "busy": busy})
 
 
 def models(current_model, current_provider, providers, note=""):

@@ -82,28 +82,36 @@ class FakeStore:
             self.sessions.append(_entry(f"old{i}", f"Older chat {i + 1}", 86_400 * (i + 1)))
         self._db = FakeDB(self)
         self.n = 0
+        # Like Hermes: a route has no entry until the device first chats or starts a session,
+        # and switch_session refuses (None) until it has one.
+        self.routed = False
 
     def list_sessions(self, active_minutes=None):
         return list(self.sessions)
 
     def switch_session(self, session_key, target_session_id):
-        return next(e for e in self.sessions if e.session_id == target_session_id)
+        if not self.routed:
+            return None
+        return next((e for e in self.sessions if e.session_id == target_session_id), None)
 
     def reset_session(self, session_key, display_name=None):
+        self.routed = True
         self.n += 1
         e = _entry(f"new{self.n}", display_name or "New session", 0)
         self.sessions.insert(0, e)
         return e
 
     def get_or_create_session(self, source, force_new=False):
+        self.routed = True
         return self.sessions[0]
 
 
 class FakeHermes:
     """Stands in for the gateway's handle_message: /model and a canned chat reply."""
 
-    def __init__(self, adapter: EvenG2Adapter):
+    def __init__(self, adapter: EvenG2Adapter, store: "FakeStore"):
         self.a = adapter
+        self.store = store
         self.current = ("claude-sonnet-4-5", "anthropic")
 
     async def handle(self, event) -> None:
@@ -124,11 +132,28 @@ class FakeHermes:
             return
         if text.startswith("/"):
             return
-        reply = f"[{self.current[0]}] You said: {text}"
-        await asyncio.sleep(0.4)
-        await self.a.send(chat_id, reply[: len(reply) // 2])
-        await asyncio.sleep(0.4)
-        await self.a.edit_message(chat_id, "g2", reply)
+        asyncio.create_task(self._reply(event, chat_id, text))
+
+    async def _reply(self, event, chat_id: str, text: str) -> None:
+        # Hold the turn guard like the gateway does, so busy / turn.done behave as in Hermes.
+        # FAKE_REPLY_SECONDS=20 stretches the reply, to drop the connection mid-turn.
+        key = self.a._session_key_for(event.source)
+        self.a._active_sessions[key] = asyncio.Event()
+        # Store the turn like Hermes does, so a history reload mid-reply shows the question.
+        sid = self.a._session_by_chat.get(chat_id) or self.store.sessions[0].session_id
+        log = self.store.messages.setdefault(sid, [])
+        log.append({"role": "user", "content": text})
+        try:
+            reply = f"[{self.current[0]}] You said: {text}"
+            steps = max(2, int(float(os.environ.get("FAKE_REPLY_SECONDS", "0.8")) / 0.4))
+            await asyncio.sleep(0.4)
+            await self.a.send(chat_id, reply[: len(reply) // steps])
+            for i in range(2, steps + 1):
+                await asyncio.sleep(0.4)
+                await self.a.edit_message(chat_id, "g2", reply[: len(reply) * i // steps])
+            log.append({"role": "assistant", "content": reply})
+        finally:
+            self.a._active_sessions.pop(key, None)
 
 
 class FakeTranscriber:
@@ -151,8 +176,9 @@ async def main() -> None:
         bridge_cfg=BridgeConfig(token=os.environ.get("EVENHUB_BRIDGE_TOKEN", "dev"),
                                 ws_host="127.0.0.1", ws_port=port),
         status_path=Path(os.environ.get("TMPDIR", "/tmp")) / "fake-hermes-status.json")
-    adapter.set_session_store(FakeStore())
-    hermes = FakeHermes(adapter)
+    store = FakeStore()
+    adapter.set_session_store(store)
+    hermes = FakeHermes(adapter, store)
     adapter.handle_message = hermes.handle  # bypass the real gateway
     transcriber = FakeTranscriber()
     adapter._get_transcriber = lambda: transcriber

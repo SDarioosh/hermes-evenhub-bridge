@@ -235,3 +235,30 @@ async def test_heartbeat_ping_keeps_idle_socket_talking(monkeypatch):
             assert ping == {"t": "ping"}
     finally:
         await srv.stop()
+
+
+@pytest.mark.asyncio
+async def test_hello_ok_reports_a_running_turn():
+    class BusyAdapter(FakeAdapter):
+        def _is_busy(self, chat_id): return chat_id == "g2"
+    srv, reg, ad, port = await _serve(adapter=BusyAdapter())
+    try:
+        async with await _hello(port) as ws:
+            ok = json.loads(await asyncio.wait_for(ws.recv(), 2))
+            assert ok["busy"] is True
+    finally:
+        await srv.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("device", [{"a": 1}, ["x"], 7, "", "d" * 65])
+async def test_odd_device_names_fall_back_to_g2(device):
+    srv, reg, ad, port = await _serve()
+    try:
+        async with await websockets.connect(f"ws://127.0.0.1:{port}") as ws:
+            await ws.send(json.dumps({"t": "hello", "token": "secret", "device": device}))
+            ok = json.loads(await asyncio.wait_for(ws.recv(), 2))
+            assert ok["t"] == "hello.ok" and ok["busy"] is False
+            assert reg.chat_ids() == ["g2"]
+    finally:
+        await srv.stop()
