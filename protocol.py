@@ -9,6 +9,8 @@ CLIENT_TYPES = {
     "stop",
     "audio.start",
     "audio.stop",
+    "models.list",
+    "model.set",
 }
 
 
@@ -21,6 +23,21 @@ def parse_client(raw: str) -> dict:
 
 def hello_ok(active, caps=None):
     return json.dumps({"t": "hello.ok", "caps": caps or {}, "active": active})
+
+
+def models(current_model, current_provider, providers, note=""):
+    msg = {
+        "t": "models",
+        "current": {"model": current_model or "", "provider": current_provider or ""},
+        "providers": providers,
+    }
+    if note:
+        msg["note"] = note
+    return json.dumps(msg)
+
+
+def model_result(ok, text):
+    return json.dumps({"t": "model", "ok": ok, "text": text})
 
 
 def sessions(items, active):

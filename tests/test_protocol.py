@@ -29,3 +29,17 @@ def test_tool_start_omits_empty_optional_fields():
     assert json.loads(p.tool_start("bash")) == {"t": "tool.start", "name": "bash"}
     assert json.loads(p.tool_start("bash", label="echo hi", emoji="⚙")) == {
         "t": "tool.start", "name": "bash", "label": "echo hi", "emoji": "⚙"}
+
+
+def test_parse_model_frames():
+    assert p.parse_client(json.dumps({"t": "models.list"})) == {"t": "models.list"}
+    msg = p.parse_client(json.dumps({"t": "model.set", "provider": "anthropic", "model": "m"}))
+    assert msg["provider"] == "anthropic" and msg["model"] == "m"
+
+
+def test_build_models_and_model_result():
+    rows = [{"slug": "anthropic", "name": "Anthropic", "current": True, "models": ["m"], "total": 1}]
+    assert json.loads(p.models("m", "anthropic", rows)) == {
+        "t": "models", "current": {"model": "m", "provider": "anthropic"}, "providers": rows}
+    assert json.loads(p.models("", "", [], note="no keys"))["note"] == "no keys"
+    assert json.loads(p.model_result(True, "Switched")) == {"t": "model", "ok": True, "text": "Switched"}

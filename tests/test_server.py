@@ -17,6 +17,9 @@ class FakeAdapter:
     async def on_sessions_new(self, chat_id): self.calls.append(("new", chat_id))
     async def on_stop(self, chat_id): self.calls.append(("stop", chat_id))
     async def on_audio(self, chat_id, pcm): self.calls.append(("audio", chat_id, bytes(pcm)))
+    async def on_models_list(self, chat_id): self.calls.append(("models", chat_id))
+    async def on_model_set(self, chat_id, provider, model):
+        self.calls.append(("model", chat_id, provider, model))
     def refresh_status(self): pass
 
 
@@ -198,5 +201,23 @@ async def test_audio_buffer_cleared_after_failed_on_audio():
             await asyncio.sleep(0.2)
         audio = [c for c in ad.calls if c[0] == "audio"]
         assert audio == [("audio", "g2", b"\x01")]   # no leftover bytes from the failed stream
+    finally:
+        await srv.stop()
+
+
+@pytest.mark.asyncio
+async def test_hello_ok_advertises_models_and_routes_model_frames():
+    srv, reg, ad, port = await _serve()
+    try:
+        async with await _hello(port) as ws:
+            ok = json.loads(await asyncio.wait_for(ws.recv(), 2))
+            assert ok["caps"] == {"models": True}
+            await ws.send(json.dumps({"t": "models.list"}))
+            await ws.send(json.dumps({"t": "model.set", "provider": "gemini", "model": "g3"}))
+            await ws.send(json.dumps({"t": "model.set", "provider": "gemini"}))  # no model
+            err = json.loads(await asyncio.wait_for(ws.recv(), 2))
+            assert err["t"] == "error"
+        assert ("models", "g2") in ad.calls
+        assert ("model", "g2", "gemini", "g3") in ad.calls
     finally:
         await srv.stop()
