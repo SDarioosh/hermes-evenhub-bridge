@@ -7,7 +7,8 @@
 | Module | Responsibility |
 |---|---|
 | `server.py` | WebSocket transport: hello auth against `EVENHUB_BRIDGE_TOKEN`, PCM buffering between `audio.start`/`audio.stop` (size-capped), routing inbound frames to adapter `on_*` callbacks. |
-| `adapter.py` (`EvenG2Adapter`) | The Hermes `BasePlatformAdapter`. Owns the gateway integration: dispatches messages, diffs streamed text into deltas, emits `turn.done`, drives transcription. |
+| `adapter.py` (`EvenG2Adapter`) | The Hermes `BasePlatformAdapter`. Owns the gateway integration: dispatches messages, diffs streamed text into deltas, emits `turn.done`, drives transcription, relays `/model` choices (`send_model_picker`). |
+| `model_picker.py` | Trims Hermes's `/model` picker rows to what fits the glasses list, and validates provider/model ids before they go on a `/model` line. No gateway imports. |
 | `connections.py` | Maps `chat_id → websocket` and holds per-chat `StreamState` (the delta cursor). Survives reconnects without dropping a newer socket. |
 | `asr/` | Pluggable transcription: a registry of backends with automatic whisper fallback. |
 | `hooks.py` | Global tool-call hooks → `tool.start`/`tool.end`, scheduled onto the adapter's loop via `run_coroutine_threadsafe` (hooks may fire off-loop). |

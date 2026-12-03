@@ -22,6 +22,9 @@ tool-call status, session switching, and transcripts flow back to the glasses' 5
   the reply streams back token-by-token to the tiny display.
 - **Streams as deltas** — the adapter diffs the gateway's accumulated reply into append-only
   `assistant.delta` frames, and surfaces tool activity (`tool.start`/`tool.end`).
+- **Picks the model from the glasses** — lists the models your Hermes providers offer (for
+  example Claude and Gemini) and switches the glasses' chat with Hermes's own `/model --session`,
+  so `config.yaml` is never touched.
 - **Transcribes voice on-device** — parakeet on the Apple Neural Engine, with a universal
   `whisper-tiny` fallback.
 - **Self-installs** — `hermes plugins install` + one gateway restart pulls the Python deps automatically;

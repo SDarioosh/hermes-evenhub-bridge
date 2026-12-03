@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from pathlib import Path
 from typing import Any, Dict
 
@@ -19,6 +20,7 @@ from . import protocol as P
 from .server import BridgeServer
 from .setup_flow import local_bridge_url
 from .status import StatusFile
+from .model_picker import picker_providers, valid_model_arg
 from .session_items import session_items
 from .tool_labels import tool_label
 from .asr import load_active, resolve_active_name
@@ -28,6 +30,8 @@ log = logging.getLogger("hermes-evenhub-bridge")
 HISTORY_MAX_ITEMS = 80
 HISTORY_MAX_CHARS = 12_000
 SESSION_LIST_LIMIT = 250
+# How long a models.list / model.set waits for the gateway's /model reply.
+MODEL_REPLY_WAIT_SECONDS = 30.0
 
 
 class EvenG2Adapter(BasePlatformAdapter):
@@ -50,6 +54,9 @@ class EvenG2Adapter(BasePlatformAdapter):
         self._transcriber = None
         self._active_name = None
         self._suppressed_command_output: dict[str, int] = {}
+        # chat_id -> monotonic deadline: a /model reply we route as a frame, not chat text.
+        self._awaiting_models: dict[str, float] = {}
+        self._awaiting_model_set: dict[str, float] = {}
 
     @property
     def bound_port(self) -> int:
@@ -99,6 +106,8 @@ class EvenG2Adapter(BasePlatformAdapter):
 
     async def send(self, chat_id, content, reply_to=None, metadata=None) -> SendResult:
         if self._is_command_output_suppressed(chat_id):
+            return SendResult(success=True, message_id="g2")
+        if await self._route_model_reply(chat_id, content or ""):
             return SendResult(success=True, message_id="g2")
         state = self._registry.stream_state(chat_id)
         state.reset()
@@ -350,6 +359,57 @@ class EvenG2Adapter(BasePlatformAdapter):
         await self._registry.send_frame(chat_id, P.active(entry.session_id))
         await self.on_sessions_list(chat_id)
         await self._registry.send_frame(chat_id, P.history(entry.session_id, []))
+
+    @staticmethod
+    def _take_waiting(waiting: dict[str, float], chat_id: str) -> bool:
+        deadline = waiting.pop(chat_id, None)
+        return deadline is not None and time.monotonic() <= deadline
+
+    async def _route_model_reply(self, chat_id: str, content: str) -> bool:
+        """Turn the gateway's text reply to a bridge-sent /model into a frame. True when routed."""
+        if self._take_waiting(self._awaiting_model_set, chat_id):
+            await self._registry.send_frame(chat_id, P.model_result(True, content))
+            return True
+        if self._take_waiting(self._awaiting_models, chat_id):
+            # The gateway fell back to its text listing: no picker rows to offer.
+            await self._registry.send_frame(chat_id, P.models("", "", [], note=content))
+            return True
+        return False
+
+    async def send_model_picker(
+        self,
+        chat_id: str,
+        providers: list,
+        current_model: str,
+        current_provider: str,
+        session_key: str,
+        on_model_selected,
+        metadata: dict | None = None,
+    ) -> SendResult:
+        """Hermes calls this for a bare /model. The glasses get the choices as a `models`
+        frame; the pick comes back as `model.set` and runs as `/model ... --session`."""
+        del session_key, on_model_selected, metadata
+        self._awaiting_models.pop(chat_id, None)
+        rows = picker_providers(providers, current_model, current_provider)
+        await self._registry.send_frame(
+            chat_id, P.models(current_model, current_provider, rows))
+        return SendResult(success=True, message_id="g2")
+
+    async def on_models_list(self, chat_id: str) -> None:
+        self._awaiting_models[chat_id] = time.monotonic() + MODEL_REPLY_WAIT_SECONDS
+        await self._dispatch_command(chat_id, "/model")
+
+    async def on_model_set(self, chat_id: str, provider: str, model: str) -> None:
+        provider, model = provider.strip(), model.strip()
+        # Both go into a slash command line: refuse anything that could add a flag or word.
+        if not (valid_model_arg(provider) and valid_model_arg(model)):
+            await self._registry.send_frame(chat_id, P.model_result(False, "invalid model"))
+            return
+        self._awaiting_model_set[chat_id] = time.monotonic() + MODEL_REPLY_WAIT_SECONDS
+        # --session: this chat route only, never config.yaml. The pin follows the glasses
+        # across their sessions (Hermes keys it by route), until changed again.
+        await self._dispatch_command(
+            chat_id, f"/model {model} --provider {provider} --session")
 
     async def on_stop(self, chat_id: str) -> None:
         await self._dispatch_command(chat_id, "/stop")

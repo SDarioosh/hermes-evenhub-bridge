@@ -20,6 +20,9 @@ log = logging.getLogger("hermes-evenhub-bridge")
 # Cap buffered PCM per audio.start stream so an authenticated client can't OOM the
 # gateway by flooding binary frames. ~8 MiB ≈ 4 min of 16 kHz mono 16-bit PCM.
 # Override via EVENHUB_MAX_PCM_BYTES (also lets tests use a tiny cap).
+# Optional features the glasses app may use; it hides any UI the bridge lacks.
+CAPS = {"models": True}
+
 _MAX_PCM_BYTES = int(os.environ.get("EVENHUB_MAX_PCM_BYTES", 8 * 1024 * 1024))
 
 
@@ -69,7 +72,7 @@ class BridgeServer:
         self._registry.register(chat_id, ws)
         self._adapter.refresh_status()
         try:
-            await ws.send(P.hello_ok(active=self._adapter_active(chat_id)))
+            await ws.send(P.hello_ok(active=self._adapter_active(chat_id), caps=CAPS))
             pcm: bytearray | None = None
             async for raw in ws:
                 if isinstance(raw, (bytes, bytearray)):
@@ -130,6 +133,14 @@ class BridgeServer:
             await self._adapter.on_sessions_new(chat_id)
         elif t == "stop":
             await self._adapter.on_stop(chat_id)
+        elif t == "models.list":
+            await self._adapter.on_models_list(chat_id)
+        elif t == "model.set":
+            provider, model = msg.get("provider"), msg.get("model")
+            if not isinstance(provider, str) or not isinstance(model, str):
+                await ws.send(P.error("bad message"))
+            else:
+                await self._adapter.on_model_set(chat_id, provider, model)
 
     def _adapter_active(self, chat_id: str) -> str:
         return getattr(self._adapter, "_session_by_chat", {}).get(chat_id, "")

@@ -18,12 +18,14 @@ audio stream). Every frame has a `t` (type) field.
 | `sessions.switch` | `id` | Switch the active session. |
 | `sessions.new` | — | Start a new session (`/new`). |
 | `audio.start` / `audio.stop` | — | Bracket a PCM stream; raw binary frames in between are the audio. |
+| `models.list` | — | Ask for the model choices (runs Hermes's `/model`; answered by `models`). |
+| `model.set` | `provider`, `model` | Switch this device's chat route to a model (`/model <model> --provider <provider> --session`; answered by `model`). |
 
 ## Bridge → client
 
 | Frame | Payload | Meaning |
 |---|---|---|
-| `hello.ok` | `active`, `caps` | Handshake accepted. |
+| `hello.ok` | `active`, `caps` | Handshake accepted. `caps.models: true` means `models.list` / `model.set` are supported. |
 | `assistant.delta` | `text` | Append-only chunk of the reply. |
 | `tool.start` / `tool.end` | `name`, `ok` | A tool began / finished. |
 | `turn.done` | — | The turn is complete (the gateway's per-turn guard cleared). |
@@ -31,4 +33,15 @@ audio stream). Every frame has a `t` (type) field.
 | `active` | `id` | The active session changed. |
 | `history` | `id`, `items`, `ok` | Stored user/assistant stream items for a session; `ok=false` means history could not be loaded. |
 | `transcript` | `text` | A voice transcription result. |
+| `models` | `current {model, provider}`, `providers [{slug, name, current, models, total}]`, `note?` | Model choices from Hermes's `/model` picker, current provider first, at most 19 providers and 19 models each (the current model is always kept). `providers` is empty and `note` holds Hermes's text when no picker list was available. |
+| `model` | `ok`, `text` | Result of `model.set`: Hermes's confirmation or refusal text. `ok=false` only for a request the bridge refused before running it. |
 | `error` | `msg` | A recoverable error; the connection stays open. |
+
+## Model choice
+
+Hermes owns model selection; the bridge only relays it. `models.list` sends a bare `/model`
+through the gateway, which calls the adapter's `send_model_picker` with the authenticated
+providers and their models. `model.set` sends `/model <model> --provider <provider> --session`:
+session-scoped, so `config.yaml` is never changed. Hermes keys that pin by the device's chat
+route, so it carries over when the glasses switch or start sessions, until it is changed again.
+Provider and model must match `[A-Za-z0-9][A-Za-z0-9._:/@+-]*` (no spaces, never a flag).
