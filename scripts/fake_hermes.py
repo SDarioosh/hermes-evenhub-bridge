@@ -46,7 +46,7 @@ PROVIDERS = [
     {"slug": "gemini", "name": "Google Gemini", "total_models": 2,
      "models": ["gemini-3-pro", "gemini-3-flash"]},
     {"slug": "openrouter", "name": "OpenRouter", "total_models": 300,
-     "models": [f"vendor/model-{i}" for i in range(25)]},
+     "models": [f"vendor/model-{i}" for i in range(45)]},
 ]
 
 

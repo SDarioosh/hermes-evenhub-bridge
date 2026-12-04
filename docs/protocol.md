@@ -16,7 +16,7 @@ audio stream). Every frame has a `t` (type) field.
 | `stop` | — | Interrupt the current turn (`/stop`). |
 | `sessions.list` | — | Request the session list. |
 | `sessions.switch` | `id` | Switch the active session. Answered by `active` + `history`, or by `error` + `history` with `ok=false` when Hermes refuses the switch. Switching to the session already open reloads its history (the app does this after a reconnect). |
-| `sessions.new` | — | Start a new session (`/new`). |
+| `sessions.new` | — | Start a new session (`/new`). Answered by `active` + `sessions` + `history`, or by `error` when Hermes could not start one. |
 | `audio.start` / `audio.stop` | — | Bracket a PCM stream; raw binary frames in between are the audio. |
 | `models.list` | — | Ask for the model choices (runs Hermes's `/model`; answered by `models`). |
 | `model.set` | `provider`, `model` | Switch this device's chat route to a model (`/model <model> --provider <provider> --session`; answered by `model`). |
@@ -33,7 +33,7 @@ audio stream). Every frame has a `t` (type) field.
 | `active` | `id` | The active session changed. |
 | `history` | `id`, `items`, `ok` | Stored user/assistant stream items for a session; `ok=false` means history could not be loaded. |
 | `transcript` | `text` | A voice transcription result. |
-| `models` | `current {model, provider}`, `providers [{slug, name, current, models, total}]`, `note?` | Model choices from Hermes's `/model` picker, current provider first, at most 19 providers and 19 models each (the current model is always kept). `providers` is empty and `note` holds Hermes's text when no picker list was available. |
+| `models` | `current {model, provider}`, `providers [{slug, name, current, models, total}]`, `note?` | Model choices from Hermes's `/model` picker, current provider first, at most 19 providers and 100 models each (the current model is always kept; the app pages through long model lists). `providers` is empty and `note` holds Hermes's text when no picker list was available. |
 | `model` | `ok`, `text` | Result of `model.set`: Hermes's confirmation or refusal text. `ok=false` only for a request the bridge refused before running it. |
 | `ping` | — | Sent every 20 s (`EVENHUB_HEARTBEAT_SECONDS`) so the app's 45 s idle watchdog never drops a healthy socket. Clients ignore it. |
 | `error` | `msg` | A recoverable error; the connection stays open. A failed transcription is reported as an `error`, not an empty `transcript`. |
