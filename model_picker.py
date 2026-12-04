@@ -4,9 +4,10 @@ from __future__ import annotations
 import re
 from typing import Any
 
-# The glasses list shows at most 20 rows, one of which is "back".
+# The glasses list shows at most 20 rows, one of which is "back". Providers fit one page;
+# the app pages through a provider's models, so long lists (OpenRouter) keep more of them.
 PICKER_MAX_PROVIDERS = 19
-PICKER_MAX_MODELS = 19
+PICKER_MAX_MODELS = 100
 _MODEL_ARG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}")
 
 

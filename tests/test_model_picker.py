@@ -26,16 +26,16 @@ def test_current_provider_first_and_fields_trimmed():
 
 
 def test_models_capped_but_current_model_kept():
-    models = [f"m{i}" for i in range(40)]
+    models = [f"m{i}" for i in range(150)]
     rows = picker_providers(
         [{"slug": "openrouter", "name": "OpenRouter", "is_current": True,
           "models": models, "total_models": 400}],
-        "m35",
+        "m135",
         "openrouter",
     )
     shown = rows[0]["models"]
     assert len(shown) == PICKER_MAX_MODELS
-    assert shown[0] == "m35"
+    assert shown[0] == "m135"
     assert rows[0]["total"] == 400
 
 

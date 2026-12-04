@@ -351,3 +351,20 @@ async def test_sessions_new_force_creates_when_no_existing_entry(tmp_path):
     assert a._session_by_chat["g2"] == "created1"
     assert ws.sent[0] == {"t": "active", "id": "created1"}
     assert ws.sent[-1] == {"t": "history", "id": "created1", "items": [], "ok": True}
+
+
+@pytest.mark.asyncio
+async def test_sessions_new_failure_reports_error_and_keeps_active(tmp_path):
+    a = _adapter(tmp_path)
+    ws = FakeWS(); a._registry.register("g2", ws)
+    a._session_by_chat["g2"] = "old"
+
+    class BrokenStore(FakeStore):
+        def reset_session(self, session_key, display_name=None):
+            raise RuntimeError("db locked")
+
+    a.set_session_store(BrokenStore())
+    await a.on_sessions_new("g2")
+
+    assert ws.sent == [{"t": "error", "msg": "couldn't start a new chat"}]
+    assert a._session_by_chat["g2"] == "old"

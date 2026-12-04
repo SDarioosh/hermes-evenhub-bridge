@@ -34,6 +34,7 @@ SESSION_LIST_LIMIT = 250
 MODEL_REPLY_WAIT_SECONDS = 30.0
 BUSY_NOTE = "Hermes is still answering. Change the model when it's done."
 SWITCH_FAILED = "couldn't open that chat"
+NEW_FAILED = "couldn't start a new chat"
 
 
 class EvenG2Adapter(BasePlatformAdapter):
@@ -368,9 +369,17 @@ class EvenG2Adapter(BasePlatformAdapter):
     async def on_sessions_new(self, chat_id: str) -> None:
         source = self._source_for(chat_id)
         session_key = self._session_key_for(source)
-        entry = self._session_store.reset_session(session_key, display_name="New session")
+        try:
+            entry = self._session_store.reset_session(session_key, display_name="New session")
+            if entry is None:
+                entry = self._session_store.get_or_create_session(source, force_new=True)
+        except Exception:
+            log.exception("new session failed for %s", chat_id)
+            entry = None
         if entry is None:
-            entry = self._session_store.get_or_create_session(source, force_new=True)
+            # Say what failed: the app shows it, and the chat it had open stays the active one.
+            await self._registry.send_frame(chat_id, P.error(NEW_FAILED))
+            return
         self._session_by_chat[chat_id] = entry.session_id
         await self._registry.send_frame(chat_id, P.active(entry.session_id))
         await self.on_sessions_list(chat_id)
