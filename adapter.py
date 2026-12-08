@@ -142,17 +142,33 @@ class EvenG2Adapter(BasePlatformAdapter):
         return self.build_source(chat_id=chat_id, chat_name="Even G2",
                                  chat_type="dm", user_id=chat_id, user_name="g2")
 
+    def _legacy_db(self):
+        """Hermes before 1.0 kept a SessionDB on the store's `_db`; 1.0 leaves it None."""
+        return getattr(self._session_store, "_db", None)
+
+    def _persistence(self):
+        """Hermes 1.0+ storage handle (`persistence.sessions`, `.messages`), else None."""
+        try:
+            return getattr(self._session_store, "persistence", None)
+        except Exception as e:
+            log.debug("could not open session storage: %s", e)
+            return None
+
     def _session_title(self, session_id: str) -> str | None:
-        db = getattr(self._session_store, "_db", None)
-        get_session_title = getattr(db, "get_session_title", None)
-        if callable(get_session_title):
-            try:
-                title = get_session_title(session_id)
-            except Exception as e:
-                log.debug("could not load session title for %s: %s", session_id, e)
-                return None
-            if isinstance(title, str) and title.strip():
-                return title.strip()
+        title = None
+        try:
+            db = self._legacy_db()
+            if db is not None:
+                get_session_title = getattr(db, "get_session_title", None)
+                title = get_session_title(session_id) if callable(get_session_title) else None
+            elif (store := self._persistence()) is not None:
+                record = store.sessions.get(session_id)
+                title = getattr(record, "title", None)
+        except Exception as e:
+            log.debug("could not load session title for %s: %s", session_id, e)
+            return None
+        if isinstance(title, str) and title.strip():
+            return title.strip()
         return None
 
     def _session_items(self) -> list[dict[str, Any]]:
@@ -163,15 +179,25 @@ class EvenG2Adapter(BasePlatformAdapter):
         )
 
     def _rich_sessions(self) -> list[dict[str, Any]]:
-        db = getattr(self._session_store, "_db", None)
-        list_sessions_rich = getattr(db, "list_sessions_rich", None)
-        if not callable(list_sessions_rich):
-            return []
         try:
-            return list_sessions_rich(
-                limit=SESSION_LIST_LIMIT,
-                order_by_last_active=True,
+            db = self._legacy_db()
+            if db is not None:
+                list_sessions_rich = getattr(db, "list_sessions_rich", None)
+                if not callable(list_sessions_rich):
+                    return []
+                return list_sessions_rich(
+                    limit=SESSION_LIST_LIMIT,
+                    order_by_last_active=True,
+                )
+            store = self._persistence()
+            if store is None:
+                return []
+            from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
+            entries = store.sessions.list_sessions(
+                SessionQuery(order=SessionOrder.LAST_ACTIVE),
+                SessionWindow(limit=SESSION_LIST_LIMIT),
             )
+            return [entry.as_list_row() for entry in entries]
         except Exception as e:
             log.debug("could not load rich session list: %s", e)
             return []
@@ -223,13 +249,18 @@ class EvenG2Adapter(BasePlatformAdapter):
         return ""
 
     def _history_items(self, session_id: str) -> tuple[list[dict[str, Any]], bool]:
-        db = getattr(self._session_store, "_db", None)
-        get_messages = getattr(db, "get_messages", None)
-        if not callable(get_messages):
-            return [], True
-
         try:
-            messages = get_messages(session_id)
+            db = self._legacy_db()
+            if db is not None:
+                get_messages = getattr(db, "get_messages", None)
+                if not callable(get_messages):
+                    return [], True
+                messages = get_messages(session_id)
+            elif (store := self._persistence()) is not None:
+                rows = store.messages.read_transcript(session_id)
+                messages = [row.as_wire_row() for row in rows]
+            else:
+                return [], True
         except Exception as e:
             log.warning("could not load session history for %s: %s", session_id, e)
             return [], False

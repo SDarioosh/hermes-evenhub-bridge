@@ -3,6 +3,9 @@ label: Even Realities G2
 version: 0.3.2
 description: Even Realities G2 smart glasses as a Hermes platform adapter.
 kind: platform
+provides_hooks:
+  - pre_tool_call
+  - post_tool_call
 requires_env:
   - EVENHUB_BRIDGE_TOKEN
 optional_env:
