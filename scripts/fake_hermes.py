@@ -68,6 +68,24 @@ class FakeDB:
         return self.store.titles.get(session_id)
 
 
+def _long_chat() -> list[dict]:
+    """Six exchanges, some replies several screens long and the last one short."""
+    log: list[dict] = []
+    for n, (q, lines) in enumerate([
+        ("What does the Athena deploy pipeline do?", 9),
+        ("Which step failed last night?", 3),
+        ("How do I rerun the canary?", 12),
+        ("Is the database migration safe?", 6),
+        ("What changed in the last release?", 10),
+        ("Is the Athena deploy done?", 2),
+    ], start=1):
+        log.append({"role": "user", "content": q})
+        log.append({"role": "assistant", "content": "\n".join(
+            f"Q{n} point {i}: the pipeline runs lint, unit tests and a canary before it promotes."
+            for i in range(1, lines + 1))})
+    return log
+
+
 class FakeStore:
     def __init__(self):
         self.titles = {"s1": "Deploy status for Athena", "s2": "Grocery list ideas"}
@@ -77,6 +95,9 @@ class FakeStore:
             "s2": [{"role": "user", "content": "Ideas for dinner?"},
                    {"role": "assistant", "content": "Tacos, pasta, or a stir fry."}],
         }
+        # FAKE_LONG_CHAT=1 gives "Deploy status" a long history, to test opening and scrolling it.
+        if os.environ.get("FAKE_LONG_CHAT"):
+            self.messages["s1"] = _long_chat()
         self.sessions = [_entry("s1", "Deploy status", 120), _entry("s2", "Groceries", 7200)]
         # FAKE_SESSIONS=40 adds older chats, to page through a long list.
         for i in range(int(os.environ.get("FAKE_SESSIONS", "0"))):
