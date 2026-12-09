@@ -11,6 +11,7 @@ CLIENT_TYPES = {
     "audio.stop",
     "models.list",
     "model.set",
+    "prompt.reply",
 }
 
 
@@ -21,9 +22,33 @@ def parse_client(raw: str) -> dict:
     return m
 
 
-def hello_ok(active, caps=None, busy=False, queued=None):
-    return json.dumps({"t": "hello.ok", "caps": caps or {}, "active": active, "busy": busy,
-                       "queued": list(queued or [])})
+def hello_ok(active, caps=None, busy=False, queued=None, prompts=None):
+    msg = {"t": "hello.ok", "caps": caps or {}, "active": active, "busy": busy,
+           "queued": list(queued or [])}
+    if prompts:
+        msg["prompts"] = list(prompts)
+    return json.dumps(msg)
+
+
+def prompt(pid, kind, title, text="", choices=(), other=False, can_skip=False):
+    """A question Hermes is waiting on (caps.prompts): an exec approval or a clarify.
+    ``choices`` are ``{"id", "label"}`` rows; ``other`` means a spoken answer is accepted."""
+    msg = {"t": "prompt", "id": pid, "kind": kind, "title": title, "text": text,
+           "choices": [dict(c) for c in choices]}
+    if other:
+        msg["other"] = True
+    if can_skip:
+        msg["skip"] = True
+    return msg
+
+
+def prompt_frame(payload):
+    return json.dumps(payload)
+
+
+def prompt_done(pid):
+    """The prompt ``pid`` is answered, withdrawn or timed out: take it off the glasses."""
+    return json.dumps({"t": "prompt.done", "id": pid})
 
 
 def queue(items):

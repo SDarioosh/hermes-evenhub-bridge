@@ -211,7 +211,7 @@ async def test_hello_ok_advertises_models_and_routes_model_frames():
     try:
         async with await _hello(port) as ws:
             ok = json.loads(await asyncio.wait_for(ws.recv(), 2))
-            assert ok["caps"] == {"models": True, "queue": True}
+            assert ok["caps"] == {"models": True, "queue": True, "prompts": True}
             await ws.send(json.dumps({"t": "models.list"}))
             await ws.send(json.dumps({"t": "model.set", "provider": "gemini", "model": "g3"}))
             await ws.send(json.dumps({"t": "model.set", "provider": "gemini"}))  # no model
@@ -286,5 +286,52 @@ async def test_text_mode_is_routed_and_hello_ok_reports_the_queue():
         assert ("text", "g2", "a", "queue") in ad.calls
         assert ("text", "g2", "b", "now") in ad.calls
         assert ("text", "g2", "c", None) in ad.calls   # unknown mode: a plain message
+    finally:
+        await srv.stop()
+
+
+class PromptAdapter(FakeAdapter):
+    def pending_prompts(self, chat_id):
+        return [{"t": "prompt", "id": "p1", "kind": "approval", "title": "x", "text": "", "choices": []}]
+
+    async def on_prompt_reply(self, chat_id, pid, choice=None, text=None):
+        self.calls.append(("reply", chat_id, pid, choice, text))
+
+
+@pytest.mark.asyncio
+async def test_prompts_replayed_in_hello_ok_and_replies_routed():
+    srv, reg, ad, port = await _serve(adapter=PromptAdapter())
+    try:
+        ws = await websockets.connect(f"ws://127.0.0.1:{port}")
+        await ws.send(json.dumps({"t": "hello", "token": "secret", "device": "g2",
+                                  "caps": {"prompts": True}}))
+        ok = json.loads(await asyncio.wait_for(ws.recv(), 2))
+        assert ok["caps"]["prompts"] is True and ok["prompts"][0]["id"] == "p1"
+        assert reg.client_cap("g2", "prompts")
+        for bad in ({"id": "p1"}, {"id": "p1", "choice": "once", "text": "x"}, {"choice": "once"},
+                    {"id": "p1", "choice": 3}):
+            await ws.send(json.dumps({"t": "prompt.reply", **bad}))
+            assert json.loads(await asyncio.wait_for(ws.recv(), 2))["t"] == "error"
+        await ws.send(json.dumps({"t": "prompt.reply", "id": "p1", "choice": "once"}))
+        await ws.send(json.dumps({"t": "prompt.reply", "id": "p1", "text": "Orion"}))
+        for _ in range(50):
+            if len(ad.calls) >= 2:
+                break
+            await asyncio.sleep(0.02)
+        assert ad.calls == [("reply", "g2", "p1", "once", None), ("reply", "g2", "p1", None, "Orion")]
+        await ws.close()
+    finally:
+        await srv.stop()
+
+
+@pytest.mark.asyncio
+async def test_app_without_caps_is_not_offered_cards():
+    srv, reg, ad, port = await _serve()
+    try:
+        ws = await _hello(port)
+        ok = json.loads(await asyncio.wait_for(ws.recv(), 2))
+        assert "prompts" not in ok
+        assert not reg.client_cap("g2", "prompts")
+        await ws.close()
     finally:
         await srv.stop()
