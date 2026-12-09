@@ -72,7 +72,18 @@ class EvenG2Adapter(BasePlatformAdapter):
         self._bridge_cfg = bridge_cfg or BridgeConfig.from_env()
         self._registry = ConnectionRegistry()
         self._status = StatusFile(status_path)
-        self._server = BridgeServer(self._bridge_cfg, self._registry, self)
+        self._gateway = None
+        handler = self
+        if self._bridge_cfg.session_mode == "gateway":
+            # Chats go to Hermes as a gateway client (LOCAL sessions); this adapter only hosts
+            # the glasses' socket, ASR and cron deliveries.
+            from .gateway_sessions import GatewaySessions
+            from . import __version__
+            self._gateway = handler = GatewaySessions(
+                self._registry, list_rows=self._rich_sessions, read_history=self._history_items,
+                transcribe=lambda pcm: self._get_transcriber().transcribe(pcm),
+                status=self._status, version=__version__)
+        self._server = BridgeServer(self._bridge_cfg, self._registry, handler)
         # chat_id -> agent session_id, kept current for hook scoping & status.
         self._session_by_chat: Dict[str, str] = {}
         self._loop = None
@@ -107,6 +118,8 @@ class EvenG2Adapter(BasePlatformAdapter):
         bind, connect_url, ts = await loop.run_in_executor(
             None, net.resolve, self._bridge_cfg)
         await self._server.start(bind)
+        if self._gateway is not None:
+            self._gateway.start()
         try:
             self._loop = loop
             self._mark_connected()
@@ -133,6 +146,8 @@ class EvenG2Adapter(BasePlatformAdapter):
         for task in list(self._poller_tasks.values()):
             task.cancel()
         self._poller_tasks.clear()
+        if self._gateway is not None:
+            await self._gateway.stop()
         await self._server.stop()
         self._mark_disconnected()
 

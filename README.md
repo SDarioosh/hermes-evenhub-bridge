@@ -27,6 +27,10 @@ tool-call status, session switching, and transcripts flow back to the glasses' 5
   so `config.yaml` is never touched.
 - **Transcribes voice on-device** — parakeet on the Apple Neural Engine, with a universal
   `whisper-tiny` fallback.
+- **Continues glasses chats on Desktop (opt-in)** — with `EVENHUB_SESSION_MODE=gateway` the
+  bridge talks to Hermes as a gateway client, like the desktop app: a chat started on the
+  glasses is an ordinary Desktop chat (attachments, projects, branching), and both can follow a
+  turn live. See [docs/design/gateway-client-sessions.md](docs/design/gateway-client-sessions.md).
 - **Self-installs** — `hermes plugins install` + one gateway restart pulls the Python deps automatically;
   on macOS, the signed ASR sidecar is fetched when you download a parakeet model.
 

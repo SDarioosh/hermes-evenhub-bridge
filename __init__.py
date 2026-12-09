@@ -90,7 +90,10 @@ def register(ctx) -> None:
                        "The display shows plain text only: no markdown, tables or emoji."),
         **extra,
     )
-    if deps_ok:
+    from .config import parse_session_mode
+    gateway_mode = parse_session_mode(os.environ.get("EVENHUB_SESSION_MODE")) == "gateway"
+    if deps_ok and not gateway_mode:
+        # In gateway mode tool activity comes from the gateway's event stream instead.
         ctx.register_hook("pre_tool_call", hooks.pre_tool_call)
         ctx.register_hook("post_tool_call", hooks.post_tool_call)
 

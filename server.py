@@ -86,7 +86,8 @@ class BridgeServer:
         heartbeat = asyncio.create_task(self._heartbeat(ws))
         try:
             # busy: a turn is still running, so a reconnecting app keeps waiting for turn.done.
-            await ws.send(P.hello_ok(active=self._adapter_active(chat_id), caps=CAPS,
+            caps = {**CAPS, **getattr(self._adapter, "caps_extra", {})}
+            await ws.send(P.hello_ok(active=self._adapter_active(chat_id), caps=caps,
                                      busy=self._adapter_busy(chat_id),
                                      queued=self._adapter_queued(chat_id),
                                      prompts=self._adapter_prompts(chat_id)))

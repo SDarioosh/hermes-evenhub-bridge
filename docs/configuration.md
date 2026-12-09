@@ -11,6 +11,8 @@ All configuration is environment variables (in `~/.hermes/.env` or the gateway e
 | `EVENHUB_BRIDGE_NET` | `both` | Reachability mode: `both` \| `tailnet` \| `lan`. |
 | `EVENHUB_BRIDGE_PUBLIC_URL` | — | Preferred companion-app URL, normally written by setup after Tailscale Serve succeeds. |
 | `EVENHUB_BRIDGE_SERVE_PORT` | `8443` | HTTPS/WSS port used by `tailscale serve`. |
+| `EVENHUB_SESSION_MODE` | `adapter` | How glasses chats reach Hermes. `adapter`: a messaging platform route (`even_g2` sessions). `gateway`: the bridge is a gateway client like Desktop, so every glasses chat is a LOCAL session you can continue on Desktop with attachments, projects and branching; old `even_g2` chats open read-only. See [design/gateway-client-sessions.md](design/gateway-client-sessions.md). Needs a gateway restart. |
+| `EVENHUB_HERMES_BIN` | `hermes` on `PATH`, else `~/.local/bin/hermes` | The `hermes` binary whose `gateway tickets --serve --json` mints the gateway socket's tickets (gateway mode). |
 | `EVENHUB_MAX_PCM_BYTES` | `8388608` | Cap on buffered PCM per audio stream (anti-OOM). |
 | `EVENHUB_ASR_MODEL` | — | Force the active ASR model (highest precedence). |
 | `EVENHUB_ASR_SIDECAR_BIN` | `~/.hermes/even_g2/bin/g2-asr-sidecar` | Path to the parakeet sidecar binary. |
