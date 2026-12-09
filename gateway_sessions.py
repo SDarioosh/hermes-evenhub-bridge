@@ -300,21 +300,29 @@ class GatewaySessions:
                 item["readonly"] = True
         return items
 
-    async def _profile_items(self, profile: str) -> list[dict]:
-        """The chat list of another profile, read through the gateway (its store is not ours)."""
+    async def _profile_rows(self, profile: str, scope: str) -> list[dict]:
         try:
-            result = await self._rpc("session.list", profile=profile, scope="stored", picker=True,
+            result = await self._rpc("session.list", profile=profile, scope=scope, picker=True,
                                      limit=PROFILE_LIST_LIMIT)
         except GatewayError as e:
-            log.info("session.list for profile %s refused: %s", profile, e.reason)
+            log.info("session.list (%s) for profile %s refused: %s", scope, profile, e.reason)
             return []
-        rows = []
-        for row in result.get("sessions") or result.get("rows") or []:
-            if not isinstance(row, dict):
-                continue
+        return [r for r in result.get("sessions") or result.get("rows") or [] if isinstance(r, dict)]
+
+    async def _profile_items(self, profile: str) -> list[dict]:
+        """The chat list of another profile, read through the gateway (its store is not ours).
+
+        The stored feed omits every chat some client has open (it is in the live feed instead,
+        gateway/session_listing.py), so both are read: a chat open on Desktop, or the one the
+        glasses are in, would otherwise be missing from the list."""
+        live, stored = await asyncio.gather(self._profile_rows(profile, "live"),
+                                            self._profile_rows(profile, "stored"))
+        rows, seen = [], set()
+        for row in [*live, *stored]:
             sid = row.get("id") or row.get("session_id")
-            if not isinstance(sid, str) or not sid:
+            if not isinstance(sid, str) or not sid or sid in seen:
                 continue
+            seen.add(sid)
             rows.append({"id": sid, "title": row.get("title"), "preview": row.get("preview"),
                          "last_active": row.get("last_active_at") or row.get("started_at"),
                          "started_at": row.get("started_at"), "source": row.get("source")})
@@ -512,17 +520,20 @@ class GatewaySessions:
         names = await self._profile_names() if await self._ready(chat_id) else None
         await self._send(chat_id, P.profiles(self._current_profile(chat_id), names or []))
 
-    async def on_profile_set(self, chat_id: str, name: str) -> None:
-        """The picker's choice: a new chat in that profile (answered by ``profile``, after the
-        ``active`` / ``sessions`` / ``history`` of the new chat)."""
+    async def on_profile_set(self, chat_id: str, name: str, new_chat: bool = True) -> None:
+        """The picker's choice. By default a new chat in that profile (answered by ``profile``,
+        after the ``active`` / ``sessions`` / ``history`` of the new chat). With ``new_chat``
+        False the device only changes profile: ``sessions`` lists that profile's chats, then
+        ``profile``; the wearer opens one or starts a new one."""
         if not await self._ready(chat_id):
             await self._send(chat_id, P.profile_result(False, OFFLINE, self._current_profile(chat_id)))
             return
-        ok, text = await self._switch_profile(chat_id, name)
+        ok, text = await self._switch_profile(chat_id, name, new_chat)
         await self._send(chat_id, P.profile_result(ok, text, self._current_profile(chat_id)))
 
-    async def _switch_profile(self, chat_id: str, arg: str) -> tuple[bool, str]:
-        """Point the device at a profile and start a new chat there; ``(ok, what to tell the wearer)``."""
+    async def _switch_profile(self, chat_id: str, arg: str, new_chat: bool = True) -> tuple[bool, str]:
+        """Point the device at a profile, and start a new chat there unless ``new_chat`` is False;
+        ``(ok, what to tell the wearer)``."""
         current = self._current_profile(chat_id)
         names = await self._profile_names()
         if names is None:
@@ -538,6 +549,10 @@ class GatewaySessions:
             self._device_profile.pop(chat_id, None)
         else:
             self._device_profile[chat_id] = wanted
+        if not new_chat:
+            self._save_state()
+            await self.on_sessions_list(chat_id)
+            return True, f"Now on profile {wanted}."
         await self.on_sessions_new(chat_id)
         sid = self._session_by_chat.get(chat_id)
         if sid == before or (wanted != "default" and self._profile_of.get(sid or "") != wanted):

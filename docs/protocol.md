@@ -21,7 +21,7 @@ audio stream). Every frame has a `t` (type) field.
 | `models.list` | — | Ask for the model choices (runs Hermes's `/model`; answered by `models`). |
 | `model.set` | `provider`, `model` | Switch this device's chat route to a model (`/model <model> --provider <provider> --session`; answered by `model`). |
 | `profiles.list` | — | Ask for the Hermes profiles (`caps.profiles`; answered by `profiles`). |
-| `profile.set` | `name` | Start a new chat in that profile and keep new chats there (`caps.profiles`). Answered by `active` + `sessions` + `history` of the new chat, then `profile`. |
+| `profile.set` | `name`, `chat?` | Switch to that profile and keep new chats there (`caps.profiles`). With `chat: false` no chat is started: answered by `sessions` (that profile's chats), then `profile`. Without it (older apps) a new chat starts: `active` + `sessions` + `history`, then `profile`. |
 | `prompt.reply` | `id`, `choice` or `text` | Answer a `prompt` (`caps.prompts`): exactly one of `choice` (a row id the card offered, or `skip` for a question) or `text` (a spoken answer to a question; an approval only takes a `choice`). Answered by `prompt.done`, plus `error` when the prompt had already ended. |
 
 ## Bridge → client
@@ -49,7 +49,7 @@ audio stream). Every frame has a `t` (type) field.
 
 ## Profiles (gateway mode)
 
-The glasses app offers the same choice from its menu (`profiles.list` / `profile.set`). With `caps.gateway`, a `text` frame whose text is `/profile` or `/profile <name>` is a bridge
+The glasses app offers the same choice from its menu (`profiles.list` / `profile.set` with `chat: false`: it changes profile and shows that profile's chat list; the wearer opens a chat or starts one). With `caps.gateway`, a `text` frame whose text is `/profile` or `/profile <name>` is a bridge
 command, not a message to the model. `/profile` lists the Hermes profiles (agents) and marks the
 device's current one; `/profile <name>` (any profile the gateway serves, or `default`) starts a new
 chat in that profile and keeps new chats there until it is changed. The answer is an ordinary
@@ -58,7 +58,7 @@ chat in that profile and keeps new chats there until it is changed. The answer i
 
 Every request about a chat of another profile carries `profile`, so the gateway routes it to that
 agent, as Desktop's profile switcher does. The chat list and a chat's history are that profile's,
-read through the gateway (`session.list`, `session.transcript`). The device's profile and the
+read through the gateway (`session.list`, `session.transcript`). The list merges the live feed (chats some client has open, e.g. on Desktop) with the stored one, which omits them. The device's profile and the
 profile of each open chat are kept in `even_g2_state.json`. Chats of the default profile never
 send `profile`. The glasses' model pick applies to the default profile only; another profile's
 new chats start on that profile's own model.
