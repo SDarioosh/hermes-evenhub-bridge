@@ -471,3 +471,14 @@ async def test_profile_requests_match_the_gateway_contracts(rig):
         seen.add(method)
     assert {"session.create", "session.list", "session.resume", "prompt.submit",
             "session.interrupt", "session.transcript"} <= seen
+
+
+def test_profile_command_phrasings():
+    from hermes_evenhub_bridge.gateway_sessions import parse_profile_command as parse
+    assert parse("/profile") == "" and parse("Profiles.") == ""
+    assert parse("/profile coding") == "coding" and parse("  /Profile  Coding ") == "Coding"
+    assert parse("use profile coding") == "coding" and parse("Switch to profile coding.") == "coding"
+    assert parse("switch to coding profile") == "coding" and parse("go to default profile") == "default"
+    for other in ("what is my profile picture", "profile the parser", "update the profile page",
+                  "switch to the profile page", "/model", "", "x" * 200):
+        assert parse(other) is None, other

@@ -60,6 +60,23 @@ PROFILE_LIST_LIMIT = 200
 PROFILE_HISTORY_ROWS = 60
 
 
+# "/profile coding", and the ways a transcribed voice says it: "profile coding", "switch to
+# profile coding", "use profile coding", "switch to coding profile", or just "profiles".
+_PROFILE_LEAD = r"(?:/|(?:(?:switch|change|go)(?: to)?|use)\s+)?"
+_NAME = r"([A-Za-z0-9][A-Za-z0-9_.-]{0,63})"
+_PROFILE_WORD = re.compile(rf"{_PROFILE_LEAD}profiles?(?:\s+(?:to\s+)?{_NAME})?[.!?]?", re.I)
+_PROFILE_NAME_FIRST = re.compile(rf"(?:switch|change|go) to\s+{_NAME}\s+profile[.!?]?", re.I)
+
+
+def parse_profile_command(text: str) -> str | None:
+    """The profile named by a profile command (``""`` to list them), or None for any other text."""
+    line = text.strip()
+    if len(line) > 80:
+        return None
+    match = _PROFILE_WORD.fullmatch(line) or _PROFILE_NAME_FIRST.fullmatch(line)
+    return (match.group(1) or "").rstrip(".") if match else None
+
+
 def default_state_path() -> Path:
     from .config import hermes_home
     return hermes_home() / "even_g2_state.json"
@@ -549,9 +566,9 @@ class GatewaySessions:
         return self._chats[sid]
 
     async def on_text(self, chat_id: str, text: str, mode: str | None = None) -> None:
-        command, _, argument = text.strip().partition(" ")
-        if command.lower() in ("/profile", "/profiles"):
-            await self._profile_command(chat_id, argument.strip(), text, mode)
+        argument = parse_profile_command(text)
+        if argument is not None:
+            await self._profile_command(chat_id, argument, text, mode)
             return
         sid = self._session_by_chat.get(chat_id)
         if sid and await asyncio.get_running_loop().run_in_executor(None, self._is_read_only, sid):
