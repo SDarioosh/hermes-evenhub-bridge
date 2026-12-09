@@ -65,3 +65,27 @@ def test_register_registers_cli_command():
     assert "even-g2" in ctx.cli_commands
     cmd = ctx.cli_commands["even-g2"]
     assert callable(cmd["setup_fn"]) and callable(cmd["handler_fn"])
+
+
+def test_register_turns_off_progress_chatter_for_the_glasses():
+    ctx = FakeCtx()
+    pkg.register(ctx)
+    overrides = ctx.platform["display_overrides"]
+    assert overrides["tool_progress"] == "off"
+    assert overrides["long_running_notifications"] is False
+
+
+def test_display_overrides_are_accepted_by_the_gateway_registry():
+    from gateway.display_config import _platform_defaults
+    from gateway.platform_registry import PlatformEntry, platform_registry
+    ctx = FakeCtx()
+    pkg.register(ctx)
+    kw = dict(ctx.platform)
+    kw["name"] = "even_g2_display_test"
+    platform_registry.register(PlatformEntry(**kw))
+    try:
+        assert _platform_defaults("even_g2_display_test")["tool_progress"] == "off"
+    finally:
+        unregister = getattr(platform_registry, "unregister", None)
+        if callable(unregister):
+            unregister("even_g2_display_test")

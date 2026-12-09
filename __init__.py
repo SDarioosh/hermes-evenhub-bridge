@@ -24,6 +24,26 @@ def _env_enablement():
     }
 
 
+# The glasses show a few lines at a time: the answer, not the agent's working. Tool activity
+# reaches the app as tool.start/tool.end frames (hooks.py) and is shown there as a short
+# status, so Hermes's own progress bubbles and "still working" notes are turned off here.
+# A user's display.platforms.even_g2.* settings still override these.
+GLASSES_DISPLAY = {
+    "tool_progress": "off",
+    "long_running_notifications": False,
+}
+
+
+def _platform_entry_accepts(field_name: str) -> bool:
+    """Older Hermes builds reject unknown register_platform keys with a TypeError."""
+    try:
+        import dataclasses
+        from gateway.platform_registry import PlatformEntry
+        return any(f.name == field_name for f in dataclasses.fields(PlatformEntry))
+    except Exception:
+        return False
+
+
 def register(ctx) -> None:
     from ._bootstrap import ensure_runtime_deps
 
@@ -53,6 +73,9 @@ def register(ctx) -> None:
         def check_fn() -> bool:
             return False
 
+    extra = {}
+    if _platform_entry_accepts("display_overrides"):
+        extra["display_overrides"] = dict(GLASSES_DISPLAY)
     ctx.register_platform(
         name="even_g2",
         label="Even Realities G2",
@@ -63,7 +86,9 @@ def register(ctx) -> None:
         emoji="👓",
         cron_deliver_env_var="EVEN_G2_HOME_CHANNEL",
         platform_hint=("You are talking to the user through Even Realities G2 "
-                       "smart glasses with a tiny display; keep replies short."),
+                       "smart glasses with a tiny display; keep replies short. "
+                       "The display shows plain text only: no markdown, tables or emoji."),
+        **extra,
     )
     if deps_ok:
         ctx.register_hook("pre_tool_call", hooks.pre_tool_call)
