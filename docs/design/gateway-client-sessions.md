@@ -293,11 +293,12 @@ confirms the text, and it is sent as `text` and then `prompt.submit`.
 
 ### 5.10 ntfy push
 
-Not built yet (it is an idea in the app's UX notes). Gateway mode makes it simple: the bridge stays
-attached to each device's open chat, so it sees `message.complete` for **any** turn there (glasses,
-Desktop or cron). While the device has no socket, it posts one ntfy message (title + the first line
-of the reply). This is opt-in through `EVENHUB_NTFY_URL` / `EVENHUB_NTFY_TOPIC`, with the token in the
-Hermes env file. It is a separate PR after the main one.
+Built (`ntfy.py`, `docs/configuration.md` → Phone push). Gateway mode makes it simple: the bridge
+stays attached to each device's open chat, so it sees `message.complete` for **any** turn there
+(glasses, Desktop or cron). When no glasses socket is connected to that chat, it posts one ntfy
+message (title + the first line of the reply). Adapter mode pushes at the end of a turn started
+from the glasses. Opt-in through `EVENHUB_NTFY_URL` / `EVENHUB_NTFY_TOPIC`, with the token in the
+Hermes env file. The app is unchanged.
 
 ## 6. What changes for the wearer, and app-side changes
 
