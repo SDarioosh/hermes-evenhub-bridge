@@ -56,9 +56,13 @@ def queue(items):
     return json.dumps({"t": "queue", "items": list(items)})
 
 
-def turn_start(text):
-    """A message the app sent with a send mode is now running as a turn."""
-    return json.dumps({"t": "turn.start", "text": text})
+def turn_start(text, origin=None):
+    """A message the app sent with a send mode is now running as a turn. ``origin``
+    (caps.live): a turn started elsewhere (``desktop``, ``hermes`` for an automation)."""
+    msg = {"t": "turn.start", "text": text}
+    if origin:
+        msg["from"] = origin
+    return json.dumps(msg)
 
 
 def models(current_model, current_provider, providers, note=""):
