@@ -536,3 +536,52 @@ async def test_profile_picker_frames(rig):
     await rig.s.on_profile_set("g2", "nope")
     assert rig.frames(t="profile")[-1]["ok"] is False
     assert rig.frames(t="profile")[-1]["current"] == "coding"
+
+
+# ── ntfy push: a finished reply with no glasses connected ────────────────────────────────
+
+async def test_reply_while_connected_sends_no_push(rig):
+    pushed = []
+
+    async def notify(text):
+        pushed.append(text)
+
+    rig.s._notify = notify
+    await new_chat(rig)
+    await rig.s.on_text("g2", "status?", mode="queue")
+    await rig.until(lambda: rig.frames(t="turn.done"))
+    await asyncio.sleep(0.1)
+    assert pushed == []
+
+
+async def test_reply_finishing_after_disconnect_is_pushed_once(rig):
+    pushed = []
+
+    async def notify(text):
+        pushed.append(text)
+
+    rig.s._notify = notify
+    await new_chat(rig)
+    rig.gw.reply_seconds = 0.6
+    await rig.s.on_text("g2", "status?", mode="queue")
+    await rig.until(lambda: rig.frames(t="assistant.delta"))
+    rig.registry.unregister("g2")  # the glasses app closed mid-turn
+    await rig.until(lambda: pushed)
+    await asyncio.sleep(0.2)
+    assert pushed == ["[claude-sonnet-4-5] You said: status?"]
+
+
+async def test_interrupted_reply_is_not_pushed(rig):
+    pushed = []
+
+    async def notify(text):
+        pushed.append(text)
+
+    rig.s._notify = notify
+    rig.s._push("sid", {"text": "half an answer", "outcome": "interrupted"})
+    rig.s._push("sid", {"text": "   "})
+    await asyncio.sleep(0.05)
+    assert pushed == []
+    rig.s._push("sid", {"text": "done"})
+    await rig.until(lambda: pushed)
+    assert pushed == ["done"]
