@@ -160,6 +160,12 @@ class FakeHermes:
                 p["is_current"] = p["slug"] == m.group(2)
             await self.a.send(chat_id, f"Switched to {m.group(1)} ({m.group(2)}) for this chat.")
             return
+        if text == "/stop":
+            # Like Hermes: interrupt the running turn (the guard event is what it watches).
+            guard = self.a._active_sessions.get(self.a._session_key_for(event.source))
+            if guard is not None:
+                guard.set()
+            return
         if text.startswith("/"):
             return
         asyncio.create_task(self._reply(event, chat_id, text))
@@ -189,6 +195,13 @@ class FakeHermes:
                 except asyncio.TimeoutError:
                     pass
                 await self.a._registry.send_frame(chat_id, P.tool_end("execute_code"))
+            # FAKE_PROMPT=approval|clarify|open|cycle: ask before answering, as Hermes would
+            # (a real approval.gate / clarify_gateway entry, answered from the glasses card).
+            answer = await self._ask(chat_id, key)
+            if answer is not None:
+                await self.a.send(chat_id, f"You answered: {answer}.")
+                await asyncio.sleep(0.4)
+                self.a._registry.stream_state(chat_id).reset()
             reply = f"[{self.current[0]}] You said: {text}"
             # FAKE_REPLY_LINES=20 makes the answer that many lines long (a multi-screen reply).
             extra = int(os.environ.get("FAKE_REPLY_LINES", "0"))
@@ -203,6 +216,46 @@ class FakeHermes:
             log.append({"role": "assistant", "content": reply})
         finally:
             self.a._active_sessions.pop(key, None)
+
+
+    PROMPTS = ("approval", "clarify", "open")
+
+    async def _ask(self, chat_id: str, key: str) -> str | None:
+        kind = os.environ.get("FAKE_PROMPT", "")
+        if kind == "cycle":
+            self.asked = getattr(self, "asked", -1) + 1
+            kind = self.PROMPTS[self.asked % len(self.PROMPTS)]
+        loop = asyncio.get_running_loop()
+        timeout = float(os.environ.get("FAKE_PROMPT_TIMEOUT", "120"))
+        if kind == "approval":
+            from approval import gate
+            from approval.gateway_wait import _ApprovalEntry
+            command = os.environ.get("FAKE_COMMAND", "rm -rf ~/projects/athena/build && npm run deploy")
+            entry = _ApprovalEntry({"command": command, "description": "recursive delete"})
+            with gate._lock:
+                gate._gateway_queues.setdefault(key, []).append(entry)
+            await self.a.send_exec_approval(chat_id, command, key, description="recursive delete",
+                                            request_id=entry.data["request_id"])
+            done = await loop.run_in_executor(None, entry.event.wait, timeout)
+            with gate._lock:
+                q = gate._gateway_queues.get(key) or []
+                if entry in q:
+                    q.remove(entry)
+            return entry.result if done else "timed out"
+        if kind in ("clarify", "open"):
+            import uuid
+            from approval import clarify_gateway as clarify
+            cid = uuid.uuid4().hex
+            choices = ["Staging", "Production", "Both"] if kind == "clarify" else None
+            question = "Which environment should I deploy to?" if choices else "What should the release be called?"
+            clarify.register(cid, key, question, choices, authority={})
+            await self.a.send_clarify(chat_id, question, choices, cid, key)
+            reply = await loop.run_in_executor(None, clarify.wait_for_response, cid, timeout)
+            if reply is None:
+                await self.a.retire_clarify_card(cid, "timed out")
+                return "nothing (timed out)"
+            return "skip" if reply == clarify.SKIPPED else reply
+        return None
 
 
 class FakeTranscriber:

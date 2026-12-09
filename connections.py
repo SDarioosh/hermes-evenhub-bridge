@@ -45,10 +45,17 @@ class ConnectionRegistry:
     def __init__(self) -> None:
         self._ws: Dict[str, Any] = {}
         self._state: Dict[str, StreamState] = {}
+        # chat_id -> the `caps` the app sent in its hello (what it can render).
+        self._caps: Dict[str, Dict[str, Any]] = {}
 
-    def register(self, chat_id: str, ws: Any) -> None:
+    def register(self, chat_id: str, ws: Any, client_caps: Dict[str, Any] | None = None) -> None:
         self._ws[chat_id] = ws
         self._state[chat_id] = StreamState()
+        self._caps[chat_id] = dict(client_caps or {})
+
+    def client_cap(self, chat_id: str, name: str) -> bool:
+        """Whether the app connected for ``chat_id`` said (in its hello) it supports ``name``."""
+        return bool(self._caps.get(chat_id, {}).get(name))
 
     def unregister(self, chat_id: str, ws: Any = None) -> None:
         # Guard the reconnect race: a stale connection's teardown must not drop
@@ -58,6 +65,7 @@ class ConnectionRegistry:
             return
         self._ws.pop(chat_id, None)
         self._state.pop(chat_id, None)
+        self._caps.pop(chat_id, None)
 
     def is_connected(self, chat_id: str) -> bool:
         return chat_id in self._ws

@@ -35,6 +35,13 @@ SESSION_LIST_LIMIT = 250
 MODEL_REPLY_WAIT_SECONDS = 30.0
 BUSY_NOTE = "Hermes is still answering. Change the model when it's done."
 SWITCH_FAILED = "couldn't open that chat"
+PROMPT_GONE = "that question already ended"
+APPROVAL_TITLE = "Hermes wants to run"
+# Row labels on the glasses (at most 63 bytes, no arrows or emoji: the firmware font lacks them).
+APPROVAL_ORDER = ("once", "session", "always", "deny")
+APPROVAL_LABELS = {"once": "Allow once", "session": "Allow for this chat",
+                   "always": "Always allow", "deny": "Deny"}
+SKIP_CHOICE = "skip"
 NEW_FAILED = "couldn't start a new chat"
 
 # Hermes prefixes a message that redirects or steers a running turn with where it came from
@@ -77,6 +84,9 @@ class EvenG2Adapter(BasePlatformAdapter):
         self._awaiting_model_set: dict[str, float] = {}
         # chat_id -> messages sent while a turn was running, run one per turn in this order.
         self._queued: dict[str, list[str]] = {}
+        # chat_id -> {prompt id -> prompt payload}: approvals and questions Hermes is waiting on,
+        # shown as cards on the glasses (caps.prompts) and replayed in hello.ok after a reconnect.
+        self._prompts: dict[str, dict[str, dict[str, Any]]] = {}
 
     @property
     def bound_port(self) -> int:
@@ -144,6 +154,125 @@ class EvenG2Adapter(BasePlatformAdapter):
         if delta:
             await self._registry.send_frame(chat_id, P.assistant_delta(delta))
         return SendResult(success=True, message_id=message_id or "g2")
+
+    # ── Prompts: exec approvals and clarify questions as glasses cards ──────────────────────
+
+    def _renders_prompts(self, chat_id: str) -> bool:
+        return self._registry.client_cap(chat_id, "prompts")
+
+    def pending_prompts(self, chat_id: str) -> list[dict[str, Any]]:
+        return [{k: v for k, v in p.items() if k != "_meta"}
+                for p in self._prompts.get(chat_id, {}).values()]
+
+    async def _show_prompt(self, chat_id: str, payload: dict[str, Any], *, session_key: str,
+                           extra: dict[str, Any]) -> None:
+        self._prompts.setdefault(chat_id, {})[payload["id"]] = {**payload, "_meta": {
+            "session_key": session_key, **extra}}
+        await self._registry.send_frame(chat_id, P.prompt_frame(payload))
+
+    def _take_prompt(self, chat_id: str, pid: str) -> dict[str, Any] | None:
+        prompts = self._prompts.get(chat_id)
+        entry = prompts.pop(pid, None) if prompts else None
+        if prompts is not None and not prompts:
+            self._prompts.pop(chat_id, None)
+        return entry
+
+    async def _end_prompt(self, chat_id: str, pid: str) -> None:
+        self._take_prompt(chat_id, pid)
+        await self._registry.send_frame(chat_id, P.prompt_done(pid))
+
+    async def _end_all_prompts(self, chat_id: str) -> None:
+        """The turn is over: nothing it asked can still be answered."""
+        for pid in list(self._prompts.get(chat_id, {})):
+            await self._end_prompt(chat_id, pid)
+
+    async def _send_exec_approval_prompt(self, prompt) -> SendResult:
+        """An exec approval as a glasses card. An app that can't draw one gets Hermes's
+        plain-text prompt instead (the runner falls back on a failed send)."""
+        chat_id = prompt.chat_id
+        if not self._renders_prompts(chat_id) or not prompt.request_id:
+            return SendResult(success=False, error="the glasses app can't show approval cards")
+        offered = [choice for _label, choice, _style in prompt.actions]
+        choices = [{"id": c, "label": APPROVAL_LABELS[c]} for c in APPROVAL_ORDER if c in offered]
+        text = prompt.command
+        if prompt.description:
+            text += f"\n\nWhy: {prompt.description}"
+        payload = P.prompt(prompt.request_id, "approval", APPROVAL_TITLE, text, choices)
+        await self._show_prompt(chat_id, payload, session_key=prompt.session_key, extra={})
+        return SendResult(success=True, message_id=prompt.request_id)
+
+    async def send_clarify(self, chat_id, question, choices, clarify_id, session_key, metadata=None):
+        if not self._renders_prompts(chat_id):
+            return await super().send_clarify(chat_id, question, choices, clarify_id, session_key, metadata)
+        multi = False
+        try:
+            from approval.clarify_gateway import get_pending
+            multi = bool(getattr(get_pending(clarify_id), "multi_select", False))
+        except Exception:
+            pass
+        rows = [{"id": str(i), "label": str(c)} for i, c in enumerate(choices or [], start=1)]
+        payload = P.prompt(clarify_id, "clarify", str(question or ""), "", rows,
+                           other=True, can_skip=True)
+        await self._show_prompt(chat_id, payload, session_key=session_key, extra={
+            "labels": {r["id"]: r["label"] for r in rows}, "multi": multi})
+        return SendResult(success=True, message_id=clarify_id)
+
+    async def retire_clarify_card(self, clarify_id: str, notice: str = "") -> None:
+        """Hermes ended a question without a tap (timeout, reset, a typed answer)."""
+        del notice
+        for chat_id, prompts in list(self._prompts.items()):
+            if clarify_id in prompts:
+                await self._end_prompt(chat_id, clarify_id)
+
+    async def on_prompt_reply(self, chat_id: str, pid: str, *, choice: str | None = None,
+                              text: str | None = None) -> None:
+        entry = self._prompts.get(chat_id, {}).get(pid)
+        if entry is None:
+            await self._registry.send_frame(chat_id, P.prompt_done(pid))
+            await self._registry.send_frame(chat_id, P.error(PROMPT_GONE))
+            return
+        meta = entry["_meta"]
+        ok = False
+        if entry["kind"] == "approval":
+            if choice not in {c["id"] for c in entry["choices"]}:
+                # Only a row the card offered answers it (a spoken reply can't approve).
+                await self._registry.send_frame(chat_id, P.error("bad message"))
+                return
+            from approval.gate import resolve_gateway_approval_card
+            ok = resolve_gateway_approval_card(meta["session_key"], choice, pid) > 0
+        else:
+            from approval import clarify_gateway as clarify
+            if text is not None:
+                text = text.strip()
+                if text:
+                    clarify.mark_awaiting_text(pid)
+                    ok = clarify.attempt_text_response(pid, text) == clarify.TEXT_RESOLVED
+            elif choice == SKIP_CHOICE:
+                ok = clarify.resolve_gateway_clarify(pid, clarify.SKIPPED)
+            elif choice in meta["labels"]:
+                label = meta["labels"][choice]
+                ok = clarify.resolve_gateway_clarify(
+                    pid, json.dumps([label], ensure_ascii=False) if meta["multi"] else label)
+        await self._end_prompt(chat_id, pid)
+        if not ok:
+            await self._registry.send_frame(chat_id, P.error(PROMPT_GONE))
+
+    async def _answer_pending_clarify(self, chat_id: str, text: str) -> bool:
+        """A message spoken while Hermes waits on a question answers it, instead of queuing
+        behind the turn that is waiting (which would hold both until the question timed out)."""
+        try:
+            from approval import clarify_gateway as clarify
+        except Exception:
+            return False
+        session_key = self._session_key_for(self._source_for(chat_id))
+        entry = clarify.get_pending_for_session(session_key, include_choice_prompts=True)
+        if entry is None:
+            return False
+        if clarify.attempt_text_response(entry.clarify_id, text) != clarify.TEXT_RESOLVED:
+            return False
+        if entry.clarify_id in self._prompts.get(chat_id, {}):
+            await self._end_prompt(chat_id, entry.clarify_id)
+        return True
 
     def _session_key_for(self, source):
         # Mirror the flags the base handle_message uses, so our guard-wait key
@@ -531,6 +660,11 @@ class EvenG2Adapter(BasePlatformAdapter):
         """A message from the glasses. With a `mode` the bridge decides when it runs:
         "queue" waits for the running turn to finish, "now" stops it and runs next. Without
         one it goes straight to Hermes, whose busy_input_mode then applies."""
+        if await self._answer_pending_clarify(chat_id, text):
+            # It answered Hermes's question; the turn that asked carries on.
+            if mode in ("queue", "now"):
+                await self._registry.send_frame(chat_id, P.turn_start(text))
+            return
         if mode in ("queue", "now"):
             # Anything already waiting runs first, so a message never jumps the queue it joined.
             if self._is_busy(chat_id) or self._queued.get(chat_id):
@@ -606,6 +740,7 @@ class EvenG2Adapter(BasePlatformAdapter):
                 await asyncio.sleep(self._idle_poll_seconds)
                 while session_key in self._active_sessions:
                     await asyncio.sleep(self._idle_poll_seconds)
+            await self._end_all_prompts(chat_id)
             queue = self._queued.get(chat_id)
             if queue:
                 # The turn is over and a message is waiting: run it instead of reporting done.

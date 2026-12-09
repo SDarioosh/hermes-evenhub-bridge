@@ -24,7 +24,7 @@ log = logging.getLogger("hermes-evenhub-bridge")
 _MAX_PCM_BYTES = int(os.environ.get("EVENHUB_MAX_PCM_BYTES", 8 * 1024 * 1024))
 
 # Optional features the glasses app may use; it hides any UI the bridge lacks.
-CAPS = {"models": True, "queue": True}
+CAPS = {"models": True, "queue": True, "prompts": True}
 
 # `text` frames may carry `mode`: "queue" runs the message after the current turn, "now"
 # stops the current turn and runs it next. Anything else is a plain message.
@@ -80,14 +80,16 @@ class BridgeServer:
         device = hello.get("device")
         # The device name keys the connection and the Hermes chat route: a string, or "g2".
         chat_id = device if isinstance(device, str) and 0 < len(device) <= 64 else "g2"
-        self._registry.register(chat_id, ws)
+        client_caps = hello.get("caps")
+        self._registry.register(chat_id, ws, client_caps if isinstance(client_caps, dict) else None)
         self._adapter.refresh_status()
         heartbeat = asyncio.create_task(self._heartbeat(ws))
         try:
             # busy: a turn is still running, so a reconnecting app keeps waiting for turn.done.
             await ws.send(P.hello_ok(active=self._adapter_active(chat_id), caps=CAPS,
                                      busy=self._adapter_busy(chat_id),
-                                     queued=self._adapter_queued(chat_id)))
+                                     queued=self._adapter_queued(chat_id),
+                                     prompts=self._adapter_prompts(chat_id)))
             pcm: bytearray | None = None
             async for raw in ws:
                 if isinstance(raw, (bytes, bytearray)):
@@ -168,6 +170,15 @@ class BridgeServer:
                 await ws.send(P.error("bad message"))
             else:
                 await self._adapter.on_model_set(chat_id, provider, model)
+        elif t == "prompt.reply":
+            pid, choice, text = msg.get("id"), msg.get("choice"), msg.get("text")
+            if (not isinstance(pid, str) or not pid
+                    or (choice is not None and not isinstance(choice, str))
+                    or (text is not None and not isinstance(text, str))
+                    or (choice is None) == (text is None)):
+                await ws.send(P.error("bad message"))
+            else:
+                await self._adapter.on_prompt_reply(chat_id, pid, choice=choice, text=text)
 
     def _adapter_busy(self, chat_id: str) -> bool:
         is_busy = getattr(self._adapter, "_is_busy", None)
@@ -180,6 +191,13 @@ class BridgeServer:
         queued = getattr(self._adapter, "queued_messages", None)
         try:
             return list(queued(chat_id)) if callable(queued) else []
+        except Exception:
+            return []
+
+    def _adapter_prompts(self, chat_id: str) -> list:
+        pending = getattr(self._adapter, "pending_prompts", None)
+        try:
+            return list(pending(chat_id)) if callable(pending) else []
         except Exception:
             return []
 

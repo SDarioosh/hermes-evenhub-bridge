@@ -11,7 +11,7 @@ audio stream). Every frame has a `t` (type) field.
 
 | Frame | Payload | Meaning |
 |---|---|---|
-| `hello` | `token`, `device` | Authenticate + identify the device (this is the `chat_id`). |
+| `hello` | `token`, `device`, `caps?` | Authenticate + identify the device (this is the `chat_id`). `caps.prompts: true` says the app draws approval / question cards (`prompt`); without it Hermes's plain-text prompts are sent as chat text. |
 | `text` | `text`, `mode?` | A typed/confirmed message → starts a turn. `mode` (`caps.queue`): `queue` runs it after the running turn, `now` interrupts that turn and runs it next, ahead of the queue. Either mode runs at once when nothing is running or waiting (answered by `turn.start`). Without `mode`, Hermes's `busy_input_mode` applies. |
 | `stop` | — | Interrupt the current turn (`/stop`) and drop the queue. |
 | `sessions.list` | — | Request the session list. |
@@ -20,12 +20,13 @@ audio stream). Every frame has a `t` (type) field.
 | `audio.start` / `audio.stop` | — | Bracket a PCM stream; raw binary frames in between are the audio. |
 | `models.list` | — | Ask for the model choices (runs Hermes's `/model`; answered by `models`). |
 | `model.set` | `provider`, `model` | Switch this device's chat route to a model (`/model <model> --provider <provider> --session`; answered by `model`). |
+| `prompt.reply` | `id`, `choice` or `text` | Answer a `prompt` (`caps.prompts`): exactly one of `choice` (a row id the card offered, or `skip` for a question) or `text` (a spoken answer to a question; an approval only takes a `choice`). Answered by `prompt.done`, plus `error` when the prompt had already ended. |
 
 ## Bridge → client
 
 | Frame | Payload | Meaning |
 |---|---|---|
-| `hello.ok` | `active`, `caps`, `busy`, `queued` | Handshake accepted. `caps.queue: true` means `text` accepts `mode`, and `queued` is what is waiting now (it survives a reconnect). `caps.models: true` means `models.list` / `model.set` are supported. `busy: true` means a turn is still running for this device (a reconnect mid-reply), so its `turn.done` is still to come. |
+| `hello.ok` | `active`, `caps`, `busy`, `queued`, `prompts?` | Handshake accepted. `caps.prompts: true` means approvals and questions can come as `prompt` cards; `prompts` lists the ones still waiting (they survive a reconnect). `caps.queue: true` means `text` accepts `mode`, and `queued` is what is waiting now (it survives a reconnect). `caps.models: true` means `models.list` / `model.set` are supported. `busy: true` means a turn is still running for this device (a reconnect mid-reply), so its `turn.done` is still to come. |
 | `assistant.delta` | `text` | Append-only chunk of the reply. |
 | `tool.start` / `tool.end` | `name`, `ok` | A tool began / finished. |
 | `turn.done` | — | The turn is complete (the gateway's per-turn guard cleared) and nothing is queued. |
@@ -38,6 +39,8 @@ audio stream). Every frame has a `t` (type) field.
 | `models` | `current {model, provider}`, `providers [{slug, name, current, models, total}]`, `note?` | Model choices from Hermes's `/model` picker, current provider first, at most 19 providers and 100 models each (the current model is always kept; the app pages through long model lists). `providers` is empty and `note` holds Hermes's text when no picker list was available. |
 | `model` | `ok`, `text` | Result of `model.set`: Hermes's confirmation or refusal text. `ok=false` only for a request the bridge refused before running it. |
 | `ping` | — | Sent every 20 s (`EVENHUB_HEARTBEAT_SECONDS`) so the app's 45 s idle watchdog never drops a healthy socket. Clients ignore it. |
+| `prompt` | `id`, `kind`, `title`, `text`, `choices [{id, label}]`, `other?`, `skip?` | Hermes is waiting on the wearer (`caps.prompts`, sent only to an app whose `hello` had `caps.prompts`). `kind: "approval"`: a command needs an OK; `text` is the whole command (then `Why: …`), `choices` are the tiers Hermes offers among `once` / `session` / `always` / `deny`. `kind: "clarify"`: `title` is the question, `choices` its options (ids `"1"`…), `other` means a spoken answer is taken, `skip` that `skip` is accepted. |
+| `prompt.done` | `id` | The prompt was answered, withdrawn or timed out, or its turn ended: take it off the screen. |
 | `error` | `msg` | A recoverable error; the connection stays open. A failed transcription is reported as an `error`, not an empty `transcript`. |
 
 ## Model choice
@@ -69,3 +72,17 @@ The platform registers `display_overrides` with `tool_progress: off` and
 `long_running_notifications: false`: tool activity reaches the app as `tool.*` frames, which it
 shows as a short status, so Hermes's progress bubbles and "still working" notes would only
 clutter the thread. `display.platforms.even_g2.*` in `config.yaml` still overrides both.
+
+## Approvals and questions
+
+The adapter overrides `_send_exec_approval_prompt` and `send_clarify`, so Hermes hands it each
+exec approval and `clarify` question. When the connected app sent `caps.prompts` in its `hello`,
+the bridge sends a `prompt` card and keeps it until it is answered (`prompt.reply`), retired by
+Hermes (`retire_clarify_card`), or the turn ends; otherwise the send fails and Hermes falls back
+to its plain-text prompt. An approval is settled with `resolve_gateway_approval_card`, which only
+answers the card's own request; a question with `resolve_gateway_clarify`.
+
+A `text` frame that arrives while a question waits for this chat answers that question (Hermes's
+own text matching: an option number or label, or any text for an open question) instead of
+joining the queue behind the turn that asked; with a `mode` the bridge answers `turn.start` for
+it, so the app shows it in the thread.
