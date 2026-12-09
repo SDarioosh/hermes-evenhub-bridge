@@ -3,6 +3,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 _NET_MODES = ("both", "tailnet", "lan")
+# How glasses chats reach Hermes: "adapter" (a messaging platform route) or "gateway" (a
+# gateway client, like Desktop: every chat is a LOCAL session; docs/design/gateway-client-sessions.md).
+SESSION_MODES = ("adapter", "gateway")
 DEFAULT_WS_PORT = 8765
 DEFAULT_SERVE_PORT = 8443
 _MAX_PORT = 65535
@@ -50,6 +53,11 @@ def parse_serve_port(value: object | None) -> int:
     return DEFAULT_SERVE_PORT if port == 0 else port
 
 
+def parse_session_mode(value: object | None) -> str:
+    mode = str(value or "").strip().lower()
+    return mode if mode in SESSION_MODES else "adapter"
+
+
 @dataclass
 class BridgeConfig:
     ws_host: str = "0.0.0.0"
@@ -60,6 +68,7 @@ class BridgeConfig:
     net_mode: str = "both"
     public_url: str = ""
     serve_port: int = DEFAULT_SERVE_PORT
+    session_mode: str = "adapter"
 
     @classmethod
     def from_env(cls) -> "BridgeConfig":
@@ -77,4 +86,5 @@ class BridgeConfig:
             net_mode=net,
             public_url=os.environ.get("EVENHUB_BRIDGE_PUBLIC_URL", "").strip(),
             serve_port=parse_serve_port(os.environ.get("EVENHUB_BRIDGE_SERVE_PORT")),
+            session_mode=parse_session_mode(os.environ.get("EVENHUB_SESSION_MODE")),
         )
