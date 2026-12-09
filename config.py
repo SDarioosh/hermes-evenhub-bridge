@@ -2,7 +2,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .ntfy import NtfyConfig, parse_priority, parse_topic, parse_url
+from .ntfy import NtfyConfig, parse_priority, parse_style, parse_topic, parse_url
 
 _NET_MODES = ("both", "tailnet", "lan")
 # How glasses chats reach Hermes: "adapter" (a messaging platform route) or "gateway" (a
@@ -94,5 +94,6 @@ class BridgeConfig:
                 url=parse_url(os.environ.get("EVENHUB_NTFY_URL")),
                 topic=parse_topic(os.environ.get("EVENHUB_NTFY_TOPIC")),
                 token=os.environ.get("EVENHUB_NTFY_TOKEN", "").strip(),
-                priority=parse_priority(os.environ.get("EVENHUB_NTFY_PRIORITY"))),
+                priority=parse_priority(os.environ.get("EVENHUB_NTFY_PRIORITY")),
+                style=parse_style(os.environ.get("EVENHUB_NTFY_STYLE"))),
         )

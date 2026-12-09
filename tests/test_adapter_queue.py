@@ -228,8 +228,8 @@ class _Pusher:
     def __init__(self):
         self.replies = []
 
-    async def notify(self, reply, title="Hermes"):
-        self.replies.append(reply)
+    async def notify(self, kind="reply", text=""):
+        self.replies.append(text if kind == "reply" else kind)
         return True
 
 
@@ -264,3 +264,18 @@ async def test_reply_finished_with_glasses_connected_is_not_pushed(tmp_path, mon
     turns.finish()
     await _until(lambda: "turn.done" in ws.types())
     assert pusher.replies == []
+
+
+@pytest.mark.asyncio
+async def test_approval_without_glasses_is_pushed_but_not_with_them(tmp_path):
+    from types import SimpleNamespace
+    a = _adapter(tmp_path)
+    a._ntfy = pusher = _Pusher()
+    prompt = SimpleNamespace(chat_id="g2", request_id="r1", actions=[], command="ls", description="",
+                             session_key="k")
+    a._registry.register("g2", FakeWS())
+    await a._send_exec_approval_prompt(prompt)
+    assert pusher.replies == []              # connected: the glasses get the card
+    a._registry.unregister("g2")
+    result = await a._send_exec_approval_prompt(prompt)
+    assert pusher.replies == ["approval"] and not result.success

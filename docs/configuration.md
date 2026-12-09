@@ -16,7 +16,8 @@ All configuration is environment variables (in `~/.hermes/.env` or the gateway e
 | `EVENHUB_NTFY_URL` | — | Opt-in phone push: base URL of an ntfy server (`http://127.0.0.1:2586`). With `EVENHUB_NTFY_TOPIC` set too, a reply that finishes while no glasses are connected posts one ntfy message. See [Phone push (ntfy)](#phone-push-ntfy). |
 | `EVENHUB_NTFY_TOPIC` | — | ntfy topic to publish to (letters, digits, `_`, `-`). |
 | `EVENHUB_NTFY_TOKEN` | — | ntfy access token with write access to the topic. Use a publish-only token; it is never logged. |
-| `EVENHUB_NTFY_PRIORITY` | `default` | ntfy priority: `min` \| `low` \| `default` \| `high` \| `max`. |
+| `EVENHUB_NTFY_PRIORITY` | `default` | ntfy priority: `min` \| `low` \| `default` \| `high` \| `max`. Pushes that need you are at least `high`. |
+| `EVENHUB_NTFY_STYLE` | `short` | `short`: a fixed line (`Reply ready`), nothing from the reply. `preview`: the first line of the reply. |
 | `EVENHUB_MAX_PCM_BYTES` | `8388608` | Cap on buffered PCM per audio stream (anti-OOM). |
 | `EVENHUB_ASR_MODEL` | — | Force the active ASR model (highest precedence). |
 | `EVENHUB_ASR_SIDECAR_BIN` | `~/.hermes/even_g2/bin/g2-asr-sidecar` | Path to the parakeet sidecar binary. |
@@ -27,14 +28,22 @@ All configuration is environment variables (in `~/.hermes/.env` or the gateway e
 ## Phone push (ntfy)
 
 The G2 has no notification API and the app can't run while closed, so the bridge pushes through
-the phone. When a reply finishes and no glasses socket is connected for that chat, the bridge posts
-one message to ntfy: title `Hermes`, body the first line of the reply (plain text, 200 characters).
-The phone's ntfy app shows it and the G2 mirrors it once the ntfy app is allowed in the Even app's
-notification settings.
+the phone. When no glasses socket is connected to a chat, the bridge posts one message to ntfy for:
+
+| Event | Title | Text |
+|---|---|---|
+| A reply finished | `Hermes` | `Reply ready` (`EVENHUB_NTFY_STYLE=preview`: the first line of the reply, plain text, 200 characters) |
+| Hermes wants an approval | `Hermes needs you` | `Needs your approval` |
+| Hermes asked a question | `Hermes needs you` | `Has a question for you` |
+
+The two that need you never include the command or the question, and are at least `high`
+priority. The phone's ntfy app shows the push and the G2 mirrors it once the ntfy app is allowed in
+the Even app's notification settings.
 
 - Off unless `EVENHUB_NTFY_URL` and `EVENHUB_NTFY_TOPIC` are both set. Needs a gateway restart.
 - Works in both session modes. In gateway mode it covers any turn on a chat the glasses have open
-  (glasses, Desktop or cron); in adapter mode it covers turns started from the glasses.
+  (glasses, Desktop or cron); in adapter mode it covers turns started from the glasses and
+  their approvals and questions.
 - Nothing is sent for interrupted or cancelled replies, or while the glasses are connected.
 - A failed push is logged once per outage (reason only, never the token) and never affects the chat.
 - `scripts/setup-ntfy.sh` (run as root, safe to repeat) installs a private ntfy under its own

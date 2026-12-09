@@ -122,10 +122,11 @@ class GatewaySessions:
         hermes_bin: str | None = None,
         version: str = "",
         link: GatewayLink | None = None,
-        notify: Callable[[str], Awaitable[bool]] | None = None,
+        notify: Callable[[str, str], Awaitable[bool]] | None = None,
     ):
         self._registry = registry
-        # Called with a finished reply when no glasses are connected to its chat (ntfy push).
+        # Called as notify(kind, text) when something happens in a chat no glasses are connected to
+        # (ntfy push): kind is "reply", "approval" or "question".
         self._notify = notify
         self._notify_tasks: set[asyncio.Task] = set()
         self._list_rows = list_rows
@@ -991,6 +992,7 @@ class GatewaySessions:
             if card is not None:
                 for device in self._devices(sid):
                     await self._show_prompt(device, card)
+                self._push(sid, "approval" if kind == "approval.request" else "question")
             return
         if kind in ("approval.settled", "clarify.settled"):
             pid = payload.get("prompt_id")
@@ -1029,16 +1031,20 @@ class GatewaySessions:
             if remainder:
                 await self._to(sid, P.assistant_delta(remainder), live_only=live_only)
             chat.finished.add(aid)
-            self._push(sid, payload)
+            self._push(sid, "reply", payload)
             await self._finished(chat, aid)
 
-    def _push(self, sid: str, payload: dict) -> None:
-        """Phone push for a reply that ended while no glasses are connected to its chat."""
-        text = payload.get("text") if isinstance(payload.get("text"), str) else ""
-        if self._notify is None or not text.strip() or self._devices(sid) \
-                or payload.get("outcome") in ("cancelled", "interrupted"):
+    def _push(self, sid: str, kind: str, payload: dict | None = None) -> None:
+        """Phone push for something that happened in a chat while no glasses are connected to it."""
+        text = ""
+        if kind == "reply":
+            payload = payload or {}
+            text = payload.get("text") if isinstance(payload.get("text"), str) else ""
+            if not text.strip() or payload.get("outcome") in ("cancelled", "interrupted"):
+                return
+        if self._notify is None or self._devices(sid):
             return
-        task = asyncio.create_task(self._notify(text))
+        task = asyncio.create_task(self._notify(kind, text))
         self._notify_tasks.add(task)
         task.add_done_callback(self._notify_tasks.discard)
 
