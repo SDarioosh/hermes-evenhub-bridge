@@ -23,6 +23,7 @@ from .setup_flow import local_bridge_url
 from .status import StatusFile
 from .model_picker import picker_providers, valid_model_arg
 from .session_items import session_items
+from . import projects as PR
 from .tool_labels import tool_label
 from .asr import load_active, resolve_active_name
 
@@ -43,6 +44,7 @@ APPROVAL_LABELS = {"once": "Allow once", "session": "Allow for this chat",
                    "always": "Always allow", "deny": "Deny"}
 SKIP_CHOICE = "skip"
 NEW_FAILED = "couldn't start a new chat"
+PROJECT_GONE = "that project has no folder here"
 
 # Hermes prefixes a message that redirects or steers a running turn with where it came from
 # (gateway/run_busy.py `_steer_text_with_origin`) and stores that as the user's message.
@@ -87,6 +89,9 @@ class EvenG2Adapter(BasePlatformAdapter):
         # chat_id -> {prompt id -> prompt payload}: approvals and questions Hermes is waiting on,
         # shown as cards on the glasses (caps.prompts) and replayed in hello.ok after a reconnect.
         self._prompts: dict[str, dict[str, dict[str, Any]]] = {}
+        # session_id -> the project folder a chat started from the glasses runs in, until its
+        # stored row records it (the row only exists once the first turn ran).
+        self._project_cwd: dict[str, str] = {}
 
     @property
     def bound_port(self) -> int:
@@ -317,11 +322,13 @@ class EvenG2Adapter(BasePlatformAdapter):
             return title.strip()
         return None
 
-    def _session_items(self) -> list[dict[str, Any]]:
+    def _session_items(self, projects: list | None = None) -> list[dict[str, Any]]:
+        projects = PR.load_projects() if projects is None else projects
         return session_items(
             self._session_store.list_sessions(),
             self._session_title,
             self._rich_sessions(),
+            (lambda row: PR.project_for(row, projects)) if projects else None,
         )
 
     def _rich_sessions(self) -> list[dict[str, Any]]:
@@ -349,9 +356,50 @@ class EvenG2Adapter(BasePlatformAdapter):
             return []
 
     async def on_sessions_list(self, chat_id: str) -> None:
-        items = self._session_items()
+        projects = PR.load_projects()
+        items = self._session_items(projects)
         active = self._session_by_chat.get(chat_id, "")
-        await self._registry.send_frame(chat_id, P.sessions(items, active))
+        await self._registry.send_frame(chat_id, P.sessions(
+            items, active, PR.project_rows(projects, items) if projects else None))
+
+    def _set_chat_cwd(self, session_key: str, path: str) -> None:
+        """Run this chat's commands in ``path`` from its next turn (Hermes seeds the chat's terminal
+        cwd from its routing entry when the conversation starts)."""
+        setter = getattr(self._session_store, "set_session_metadata", None)
+        if callable(setter):
+            try:
+                setter(session_key, "terminal_cwd", path)
+            except Exception as e:
+                log.warning("could not set the working folder of %s: %s", session_key, e)
+
+    def _session_row(self, session_id: str) -> dict[str, Any] | None:
+        store = self._persistence()
+        if store is None:
+            return None
+        try:
+            record = store.sessions.get(session_id)
+        except Exception:
+            return None
+        if record is None:
+            return None
+        return {"project_id": getattr(record, "project_id", None), "cwd": getattr(record, "cwd", None)}
+
+    def _record_project_cwd(self, session_id: str | None) -> None:
+        """Store a glasses-started project chat's folder on its row once the row exists, so Hermes
+        (the desktop sidebar, this list) files it under the project."""
+        path = self._project_cwd.get(session_id or "")
+        store = self._persistence()
+        if not path or store is None:
+            return
+        row = self._session_row(session_id)
+        if row is None:
+            return  # no turn has run yet
+        try:
+            if row.get("cwd") != path:
+                store.sessions.update_cwd(session_id, path)
+            self._project_cwd.pop(session_id, None)
+        except Exception as e:
+            log.debug("could not record the folder of %s: %s", session_id, e)
 
     async def on_sessions_switch(self, chat_id: str, target_id: str) -> None:
         # The app also re-sends the open chat after a reconnect; that keeps its queue.
@@ -372,6 +420,15 @@ class EvenG2Adapter(BasePlatformAdapter):
             await self._registry.send_frame(chat_id, P.history(target_id, [], ok=False))
             return
         self._session_by_chat[chat_id] = target_id
+        # A chat that belongs to a project runs its commands in that chat's folder, as it does on
+        # the desktop, rather than in the gateway's default one.
+        row = self._session_row(target_id)
+        projects = PR.load_projects() if row else []
+        if row and PR.project_for(row, projects):
+            folder = PR.usable_dir(row.get("cwd")) or next(
+                (PR.usable_dir(p.path) for p in projects if p.id == PR.project_for(row, projects)), None)
+            if folder:
+                self._set_chat_cwd(session_key, folder)
         await self._registry.send_frame(chat_id, P.active(target_id))
         items, ok = self._history_items(target_id)
         await self._registry.send_frame(chat_id, P.history(target_id, items, ok=ok))
@@ -548,7 +605,14 @@ class EvenG2Adapter(BasePlatformAdapter):
                 else:
                     self._suppressed_command_output.pop(chat_id, None)
 
-    async def on_sessions_new(self, chat_id: str) -> None:
+    async def on_sessions_new(self, chat_id: str, project: str | None = None) -> None:
+        folder = None
+        if project:
+            info = next((p for p in PR.load_projects() if p.id == project), None)
+            folder = PR.usable_dir(info.path) if info else None
+            if folder is None:
+                await self._registry.send_frame(chat_id, P.error(PROJECT_GONE))
+                return
         await self._clear_queue(chat_id)
         source = self._source_for(chat_id)
         session_key = self._session_key_for(source)
@@ -564,6 +628,9 @@ class EvenG2Adapter(BasePlatformAdapter):
             await self._registry.send_frame(chat_id, P.error(NEW_FAILED))
             return
         self._session_by_chat[chat_id] = entry.session_id
+        if folder:
+            self._set_chat_cwd(session_key, folder)
+            self._project_cwd[entry.session_id] = folder
         await self._registry.send_frame(chat_id, P.active(entry.session_id))
         await self.on_sessions_list(chat_id)
         await self._registry.send_frame(chat_id, P.history(entry.session_id, []))
@@ -741,6 +808,7 @@ class EvenG2Adapter(BasePlatformAdapter):
                 while session_key in self._active_sessions:
                     await asyncio.sleep(self._idle_poll_seconds)
             await self._end_all_prompts(chat_id)
+            self._record_project_cwd(self._session_by_chat.get(chat_id))
             queue = self._queued.get(chat_id)
             if queue:
                 # The turn is over and a message is waiting: run it instead of reporting done.

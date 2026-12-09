@@ -211,7 +211,7 @@ async def test_hello_ok_advertises_models_and_routes_model_frames():
     try:
         async with await _hello(port) as ws:
             ok = json.loads(await asyncio.wait_for(ws.recv(), 2))
-            assert ok["caps"] == {"models": True, "queue": True, "prompts": True}
+            assert ok["caps"] == {"models": True, "queue": True, "prompts": True, "projects": True}
             await ws.send(json.dumps({"t": "models.list"}))
             await ws.send(json.dumps({"t": "model.set", "provider": "gemini", "model": "g3"}))
             await ws.send(json.dumps({"t": "model.set", "provider": "gemini"}))  # no model
@@ -332,6 +332,31 @@ async def test_app_without_caps_is_not_offered_cards():
         ok = json.loads(await asyncio.wait_for(ws.recv(), 2))
         assert "prompts" not in ok
         assert not reg.client_cap("g2", "prompts")
+        await ws.close()
+    finally:
+        await srv.stop()
+
+
+class ProjectAdapter(FakeAdapter):
+    async def on_sessions_new(self, chat_id, project=None):
+        self.calls.append(("new", chat_id, project))
+
+
+@pytest.mark.asyncio
+async def test_sessions_new_carries_an_optional_project():
+    srv, reg, ad, port = await _serve(adapter=ProjectAdapter())
+    try:
+        ws = await _hello(port)
+        await asyncio.wait_for(ws.recv(), 2)
+        await ws.send(json.dumps({"t": "sessions.new", "project": 7}))
+        assert json.loads(await asyncio.wait_for(ws.recv(), 2))["t"] == "error"
+        await ws.send(json.dumps({"t": "sessions.new", "project": "p_a"}))
+        await ws.send(json.dumps({"t": "sessions.new"}))
+        for _ in range(50):
+            if len(ad.calls) >= 2:
+                break
+            await asyncio.sleep(0.02)
+        assert ad.calls == [("new", "g2", "p_a"), ("new", "g2", None)]
         await ws.close()
     finally:
         await srv.stop()

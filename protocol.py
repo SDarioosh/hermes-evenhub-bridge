@@ -76,8 +76,11 @@ def model_result(ok, text):
     return json.dumps({"t": "model", "ok": ok, "text": text})
 
 
-def sessions(items, active):
-    return json.dumps({"t": "sessions", "items": items, "active": active})
+def sessions(items, active, projects=None):
+    msg = {"t": "sessions", "items": items, "active": active}
+    if projects is not None:
+        msg["projects"] = list(projects)
+    return json.dumps(msg)
 
 
 def active(sid):

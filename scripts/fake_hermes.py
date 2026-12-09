@@ -57,6 +57,12 @@ def _entry(sid: str, title: str, age_s: float) -> SessionEntry:
                         display_name=title, input_tokens=0, output_tokens=0)
 
 
+FAKE_PROJECT_DIRS = {
+    "athena": os.path.join(os.environ.get("TMPDIR", "/tmp"), "fake-projects", "athena"),
+    "garden": os.path.join(os.environ.get("TMPDIR", "/tmp"), "fake-projects", "garden"),
+}
+
+
 class FakeDB:
     def __init__(self, store: "FakeStore"):
         self.store = store
@@ -66,6 +72,14 @@ class FakeDB:
 
     def get_session_title(self, session_id):
         return self.store.titles.get(session_id)
+
+    def list_sessions_rich(self, limit=None, order_by_last_active=True):
+        # Only with FAKE_PROJECTS: the rows carry the folder each chat runs in.
+        if not os.environ.get("FAKE_PROJECTS"):
+            return []
+        return [{"id": e.session_id, "title": self.store.titles.get(e.session_id) or e.display_name,
+                 "last_active": e.updated_at.timestamp(), "cwd": self.store.cwd.get(e.session_id, "/root")}
+                for e in self.store.sessions]
 
 
 def _long_chat() -> list[dict]:
@@ -104,6 +118,8 @@ class FakeStore:
             self.sessions.append(_entry(f"old{i}", f"Older chat {i + 1}", 86_400 * (i + 1)))
         self._db = FakeDB(self)
         self.n = 0
+        # FAKE_PROJECTS=1: two projects (see main); "Deploy status" belongs to Athena.
+        self.cwd = {"s1": FAKE_PROJECT_DIRS["athena"]} if os.environ.get("FAKE_PROJECTS") else {}
         # Like Hermes: a route has no entry until the device first chats or starts a session,
         # and switch_session refuses (None) until it has one. Once routed, the route remembers
         # the chat it was switched to, so the next turn lands there.
@@ -128,6 +144,11 @@ class FakeStore:
         self.sessions.insert(0, e)
         self.current = e
         return e
+
+    def set_session_metadata(self, session_key, key, value):
+        if key == "terminal_cwd" and self.current is not None:
+            self.cwd[self.current.session_id] = value
+        return True
 
     def get_or_create_session(self, source, force_new=False):
         self.routed = True
@@ -279,6 +300,16 @@ async def main() -> None:
         bridge_cfg=BridgeConfig(token=os.environ.get("EVENHUB_BRIDGE_TOKEN", "dev"),
                                 ws_host="127.0.0.1", ws_port=port),
         status_path=Path(os.environ.get("TMPDIR", "/tmp")) / "fake-hermes-status.json")
+    if os.environ.get("FAKE_PROJECTS"):
+        from hermes_evenhub_bridge import projects as PR
+        for d in FAKE_PROJECT_DIRS.values():
+            os.makedirs(d, exist_ok=True)
+        fake = [PR.ProjectInfo("p_athena", "Athena", FAKE_PROJECT_DIRS["athena"], (FAKE_PROJECT_DIRS["athena"],)),
+                PR.ProjectInfo("p_garden", "Garden planner", FAKE_PROJECT_DIRS["garden"], (FAKE_PROJECT_DIRS["garden"],))]
+        PR.load_projects = lambda: list(fake)
+    else:
+        from hermes_evenhub_bridge import projects as PR
+        PR.load_projects = lambda: []   # not this machine's real projects
     store = FakeStore()
     adapter.set_session_store(store)
     hermes = FakeHermes(adapter, store)
