@@ -13,12 +13,34 @@ All configuration is environment variables (in `~/.hermes/.env` or the gateway e
 | `EVENHUB_BRIDGE_SERVE_PORT` | `8443` | HTTPS/WSS port used by `tailscale serve`. |
 | `EVENHUB_SESSION_MODE` | `adapter` | How glasses chats reach Hermes. `adapter`: a messaging platform route (`even_g2` sessions). `gateway`: the bridge is a gateway client like Desktop, so every glasses chat is a LOCAL session you can continue on Desktop with attachments, projects and branching; old `even_g2` chats open read-only. See [design/gateway-client-sessions.md](design/gateway-client-sessions.md). Needs a gateway restart. |
 | `EVENHUB_HERMES_BIN` | `hermes` on `PATH`, else `~/.local/bin/hermes` | The `hermes` binary whose `gateway tickets --serve --json` mints the gateway socket's tickets (gateway mode). |
+| `EVENHUB_NTFY_URL` | — | Opt-in phone push: base URL of an ntfy server (`http://127.0.0.1:2586`). With `EVENHUB_NTFY_TOPIC` set too, a reply that finishes while no glasses are connected posts one ntfy message. See [Phone push (ntfy)](#phone-push-ntfy). |
+| `EVENHUB_NTFY_TOPIC` | — | ntfy topic to publish to (letters, digits, `_`, `-`). |
+| `EVENHUB_NTFY_TOKEN` | — | ntfy access token with write access to the topic. Use a publish-only token; it is never logged. |
+| `EVENHUB_NTFY_PRIORITY` | `default` | ntfy priority: `min` \| `low` \| `default` \| `high` \| `max`. |
 | `EVENHUB_MAX_PCM_BYTES` | `8388608` | Cap on buffered PCM per audio stream (anti-OOM). |
 | `EVENHUB_ASR_MODEL` | — | Force the active ASR model (highest precedence). |
 | `EVENHUB_ASR_SIDECAR_BIN` | `~/.hermes/even_g2/bin/g2-asr-sidecar` | Path to the parakeet sidecar binary. |
 | `EVENHUB_ASR_SIDECAR_REPO` | `huntsyea/hermes-evenhub-bridge` | GitHub repo to fetch the prebuilt sidecar from (forks/mirrors). |
 | `EVENHUB_ASR_SIDECAR_TEAM_ID` | `5J4FVDUC9M` | Apple Team ID the downloaded sidecar must be signed by (`""` disables the check). |
 | `EVENHUB_ASR_STATE` | `~/.hermes/even_g2_asr.json` | Active-model state file (written by `asr set`). |
+
+## Phone push (ntfy)
+
+The G2 has no notification API and the app can't run while closed, so the bridge pushes through
+the phone. When a reply finishes and no glasses socket is connected for that chat, the bridge posts
+one message to ntfy: title `Hermes`, body the first line of the reply (plain text, 200 characters).
+The phone's ntfy app shows it and the G2 mirrors it once the ntfy app is allowed in the Even app's
+notification settings.
+
+- Off unless `EVENHUB_NTFY_URL` and `EVENHUB_NTFY_TOPIC` are both set. Needs a gateway restart.
+- Works in both session modes. In gateway mode it covers any turn on a chat the glasses have open
+  (glasses, Desktop or cron); in adapter mode it covers turns started from the glasses.
+- Nothing is sent for interrupted or cancelled replies, or while the glasses are connected.
+- A failed push is logged once per outage (reason only, never the token) and never affects the chat.
+- `scripts/setup-ntfy.sh` (run as root, safe to repeat) installs a private ntfy under its own
+  `ntfy` user: loopback only, deny-all by default, a `hermes-pub` account that can only write the
+  topic, a read-only `phone` account, Tailscale Serve for the phone, and the three settings above
+  written into the Hermes env file.
 
 ## Recommended setup
 

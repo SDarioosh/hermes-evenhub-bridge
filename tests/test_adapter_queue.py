@@ -218,3 +218,49 @@ async def test_switching_chats_drops_the_queue_but_reopening_keeps_it(tmp_path, 
     assert a.queued_messages("g2") == []
     assert ws.sent.count({"t": "queue", "items": []}) == 1
     turns.finish()
+
+
+# ── ntfy push (adapter mode): a turn that ends with the glasses disconnected ──────────────
+
+class _Pusher:
+    enabled = True
+
+    def __init__(self):
+        self.replies = []
+
+    async def notify(self, reply, title="Hermes"):
+        self.replies.append(reply)
+        return True
+
+
+@pytest.mark.asyncio
+async def test_reply_finished_without_glasses_is_pushed(tmp_path, monkeypatch):
+    a = _adapter(tmp_path)
+    a._ntfy = pusher = _Pusher()
+    ws = FakeWS()
+    a._registry.register("g2", ws)
+    turns = Turns(a)
+    monkeypatch.setattr(a, "handle_message", turns.handle)
+
+    await a.on_text("g2", "first")
+    await a.send("g2", "All done. Details follow.")
+    a._registry.unregister("g2")           # the glasses app closed during the turn
+    turns.finish()
+    await _until(lambda: pusher.replies)
+    assert pusher.replies == ["All done. Details follow."]
+
+
+@pytest.mark.asyncio
+async def test_reply_finished_with_glasses_connected_is_not_pushed(tmp_path, monkeypatch):
+    a = _adapter(tmp_path)
+    a._ntfy = pusher = _Pusher()
+    ws = FakeWS()
+    a._registry.register("g2", ws)
+    turns = Turns(a)
+    monkeypatch.setattr(a, "handle_message", turns.handle)
+
+    await a.on_text("g2", "first")
+    await a.send("g2", "All done.")
+    turns.finish()
+    await _until(lambda: "turn.done" in ws.types())
+    assert pusher.replies == []

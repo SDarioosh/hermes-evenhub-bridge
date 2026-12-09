@@ -16,6 +16,7 @@ from gateway.platforms.base import BasePlatformAdapter, SendResult, MessageEvent
 from gateway.session import build_session_key
 
 from .config import BridgeConfig
+from .ntfy import NtfyPusher
 from .connections import ConnectionRegistry
 from . import protocol as P
 from .server import BridgeServer
@@ -73,6 +74,9 @@ class EvenG2Adapter(BasePlatformAdapter):
         self._registry = ConnectionRegistry()
         self._status = StatusFile(status_path)
         self._gateway = None
+        self._ntfy = NtfyPusher(self._bridge_cfg.ntfy)
+        # chat_id -> the latest reply text of its running turn (the body of a push).
+        self._last_reply: dict[str, str] = {}
         handler = self
         if self._bridge_cfg.session_mode == "gateway":
             # Chats go to Hermes as a gateway client (LOCAL sessions); this adapter only hosts
@@ -82,7 +86,8 @@ class EvenG2Adapter(BasePlatformAdapter):
             self._gateway = handler = GatewaySessions(
                 self._registry, list_rows=self._rich_sessions, read_history=self._history_items,
                 transcribe=lambda pcm: self._get_transcriber().transcribe(pcm),
-                status=self._status, version=__version__)
+                status=self._status, version=__version__,
+                notify=self._ntfy.notify if self._ntfy.enabled else None)
         self._server = BridgeServer(self._bridge_cfg, self._registry, handler)
         # chat_id -> agent session_id, kept current for hook scoping & status.
         self._session_by_chat: Dict[str, str] = {}
@@ -159,6 +164,7 @@ class EvenG2Adapter(BasePlatformAdapter):
             return SendResult(success=True, message_id="g2")
         if await self._route_model_reply(chat_id, content or ""):
             return SendResult(success=True, message_id="g2")
+        self._remember_reply(chat_id, content)
         state = self._registry.stream_state(chat_id)
         state.reset()
         delta = state.delta_for(content or "")
@@ -169,11 +175,16 @@ class EvenG2Adapter(BasePlatformAdapter):
     async def edit_message(self, chat_id, message_id, content, *, finalize=False) -> SendResult:
         if self._is_command_output_suppressed(chat_id):
             return SendResult(success=True, message_id=message_id or "g2")
+        self._remember_reply(chat_id, content)
         state = self._registry.stream_state(chat_id)
         delta = state.delta_for(content or "")
         if delta:
             await self._registry.send_frame(chat_id, P.assistant_delta(delta))
         return SendResult(success=True, message_id=message_id or "g2")
+
+    def _remember_reply(self, chat_id: str, content: str | None) -> None:
+        if self._ntfy.enabled and content and content.strip():
+            self._last_reply[chat_id] = content
 
     # ── Prompts: exec approvals and clarify questions as glasses cards ──────────────────────
 
@@ -788,6 +799,7 @@ class EvenG2Adapter(BasePlatformAdapter):
         # A new turn's reply is chat text, never the answer to an earlier /model.
         self._awaiting_models.pop(chat_id, None)
         self._awaiting_model_set.pop(chat_id, None)
+        self._last_reply.pop(chat_id, None)
         self._ensure_home_channel(chat_id)
         source = self._source_for(chat_id)
         entry = self._session_store.get_or_create_session(source)
@@ -836,6 +848,10 @@ class EvenG2Adapter(BasePlatformAdapter):
                 await self._registry.send_frame(chat_id, P.turn_start(text))
                 asyncio.create_task(self._start_queued_turn(chat_id, text))
                 return
+            reply = self._last_reply.pop(chat_id, "")
+            if reply and not self._registry.is_connected(chat_id):
+                # The glasses are not connected: tell the phone the reply is ready.
+                await self._ntfy.notify(reply)
             await self.on_sessions_list(chat_id)
             await self._registry.send_frame(chat_id, P.turn_done())
         finally:
