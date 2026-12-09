@@ -21,8 +21,19 @@ def parse_client(raw: str) -> dict:
     return m
 
 
-def hello_ok(active, caps=None, busy=False):
-    return json.dumps({"t": "hello.ok", "caps": caps or {}, "active": active, "busy": busy})
+def hello_ok(active, caps=None, busy=False, queued=None):
+    return json.dumps({"t": "hello.ok", "caps": caps or {}, "active": active, "busy": busy,
+                       "queued": list(queued or [])})
+
+
+def queue(items):
+    """The messages waiting to run after the current turn, in the order they will run."""
+    return json.dumps({"t": "queue", "items": list(items)})
+
+
+def turn_start(text):
+    """A message the app sent with a send mode is now running as a turn."""
+    return json.dumps({"t": "turn.start", "text": text})
 
 
 def models(current_model, current_provider, providers, note=""):

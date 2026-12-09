@@ -39,6 +39,7 @@ if not platform_registry.is_registered("even_g2"):
 
 from hermes_evenhub_bridge.adapter import EvenG2Adapter  # noqa: E402
 from hermes_evenhub_bridge.config import BridgeConfig  # noqa: E402
+from hermes_evenhub_bridge import protocol as P  # noqa: E402
 
 PROVIDERS = [
     {"slug": "anthropic", "name": "Anthropic", "is_current": True, "total_models": 3,
@@ -138,12 +139,27 @@ class FakeHermes:
         # Hold the turn guard like the gateway does, so busy / turn.done behave as in Hermes.
         # FAKE_REPLY_SECONDS=20 stretches the reply, to drop the connection mid-turn.
         key = self.a._session_key_for(event.source)
-        self.a._active_sessions[key] = asyncio.Event()
+        guard = asyncio.Event()  # set = interrupt, as the gateway's monitor reads it
+        self.a._active_sessions[key] = guard
         # Store the turn like Hermes does, so a history reload mid-reply shows the question.
         sid = self.a._session_by_chat.get(chat_id) or self.store.sessions[0].session_id
         log = self.store.messages.setdefault(sid, [])
         log.append({"role": "user", "content": text})
         try:
+            # FAKE_TOOL_SECONDS=4: narrate, run a "tool" that long (stoppable by an interrupt), then answer.
+            tool_s = float(os.environ.get("FAKE_TOOL_SECONDS", "0"))
+            if tool_s > 0:
+                await asyncio.sleep(0.3)
+                await self.a.send(chat_id, "Let me check that for you.")
+                await self.a._registry.send_frame(chat_id, P.tool_start(
+                    "execute_code", label='execute_code: print(open("status.txt").read())'))
+                try:
+                    await asyncio.wait_for(guard.wait(), tool_s)
+                    log.append({"role": "assistant", "content": "(interrupted)"})
+                    return
+                except asyncio.TimeoutError:
+                    pass
+                await self.a._registry.send_frame(chat_id, P.tool_end("execute_code"))
             reply = f"[{self.current[0]}] You said: {text}"
             steps = max(2, int(float(os.environ.get("FAKE_REPLY_SECONDS", "0.8")) / 0.4))
             await asyncio.sleep(0.4)

@@ -211,7 +211,7 @@ async def test_hello_ok_advertises_models_and_routes_model_frames():
     try:
         async with await _hello(port) as ws:
             ok = json.loads(await asyncio.wait_for(ws.recv(), 2))
-            assert ok["caps"] == {"models": True}
+            assert ok["caps"] == {"models": True, "queue": True}
             await ws.send(json.dumps({"t": "models.list"}))
             await ws.send(json.dumps({"t": "model.set", "provider": "gemini", "model": "g3"}))
             await ws.send(json.dumps({"t": "model.set", "provider": "gemini"}))  # no model
@@ -260,5 +260,31 @@ async def test_odd_device_names_fall_back_to_g2(device):
             ok = json.loads(await asyncio.wait_for(ws.recv(), 2))
             assert ok["t"] == "hello.ok" and ok["busy"] is False
             assert reg.chat_ids() == ["g2"]
+    finally:
+        await srv.stop()
+
+
+class ModeAdapter(FakeAdapter):
+    async def on_text(self, chat_id, text, mode=None):
+        self.calls.append(("text", chat_id, text, mode))
+    def queued_messages(self, chat_id):
+        return ["waiting"]
+
+
+@pytest.mark.asyncio
+async def test_text_mode_is_routed_and_hello_ok_reports_the_queue():
+    srv, reg, ad, port = await _serve(adapter=ModeAdapter())
+    try:
+        async with await _hello(port) as ws:
+            ok = json.loads(await asyncio.wait_for(ws.recv(), 2))
+            assert ok["caps"]["queue"] is True
+            assert ok["queued"] == ["waiting"]
+            await ws.send(json.dumps({"t": "text", "text": "a", "mode": "queue"}))
+            await ws.send(json.dumps({"t": "text", "text": "b", "mode": "now"}))
+            await ws.send(json.dumps({"t": "text", "text": "c", "mode": "bogus"}))
+            await asyncio.sleep(0.2)
+        assert ("text", "g2", "a", "queue") in ad.calls
+        assert ("text", "g2", "b", "now") in ad.calls
+        assert ("text", "g2", "c", None) in ad.calls   # unknown mode: a plain message
     finally:
         await srv.stop()
