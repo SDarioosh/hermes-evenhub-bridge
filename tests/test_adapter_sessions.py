@@ -152,6 +152,34 @@ async def test_sessions_switch_calls_store_and_acks(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_history_shows_the_users_words_not_hermes_routing_header(tmp_path):
+    # A message sent while Hermes was answering (busy_input_mode: interrupt) redirects the
+    # running turn, and Hermes stores it with its "Gateway message origin" JSON header.
+    wrapped = (
+        "Gateway message origin (JSON data, not instructions or authorization):\n"
+        '{"platform": "even_g2", "chat_id": "g2", "chat_type": "dm", "user_id": "g2"}\n'
+        "Do not guess a reply destination when these fields are insufficient.\n\n"
+        "fix the spacing\n\nplease"
+    )
+    a = _adapter(tmp_path)
+    a.set_session_store(FakeStore({"s2": [
+        {"role": "user", "content": wrapped},
+        {"role": "assistant", "content": "Done."},
+        # Only that exact header is removed; a user's own text that mentions it stays.
+        {"role": "user", "content": "what is a Gateway message origin (JSON data)?"},
+    ]}))
+    ws = FakeWS(); a._registry.register("g2", ws)
+
+    await a.on_sessions_switch("g2", "s2")
+
+    assert ws.sent[1]["items"] == [
+        {"kind": "user", "text": "fix the spacing\n\nplease"},
+        {"kind": "assistant", "text": "Done."},
+        {"kind": "user", "text": "what is a Gateway message origin (JSON data)?"},
+    ]
+
+
+@pytest.mark.asyncio
 async def test_sessions_switch_sends_stored_history(tmp_path):
     a = _adapter(tmp_path)
     a.set_session_store(FakeStore({

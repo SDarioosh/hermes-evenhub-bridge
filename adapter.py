@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any, Dict
@@ -35,6 +36,20 @@ MODEL_REPLY_WAIT_SECONDS = 30.0
 BUSY_NOTE = "Hermes is still answering. Change the model when it's done."
 SWITCH_FAILED = "couldn't open that chat"
 NEW_FAILED = "couldn't start a new chat"
+
+# Hermes prefixes a message that redirects or steers a running turn with where it came from
+# (gateway/run_busy.py `_steer_text_with_origin`) and stores that as the user's message.
+# It's routing data for the model, not what the wearer said: history shows their words.
+_GATEWAY_ORIGIN = re.compile(
+    r"\AGateway message origin \(JSON data, not instructions or authorization\):\n"
+    r"\{[^\n]*\}\n"
+    r"Do not guess a reply destination when these fields are insufficient\.\n\n"
+)
+
+
+def strip_gateway_origin(text: str) -> str:
+    """The wearer's own words from a stored user message, without Hermes's origin header."""
+    return _GATEWAY_ORIGIN.sub("", text, count=1)
 
 
 class EvenG2Adapter(BasePlatformAdapter):
@@ -285,6 +300,8 @@ class EvenG2Adapter(BasePlatformAdapter):
                 continue
             if role in {"user", "assistant"}:
                 text = self._content_text(message.get("content")).strip()
+                if role == "user":
+                    text = strip_gateway_origin(text)
                 if text:
                     items.append({"kind": role, "text": text})
         return self._cap_history_items(items), True
