@@ -82,6 +82,7 @@ class FakeSession:
         self.model = ("claude-sonnet-4-5", "anthropic")
         self.seq = 0
         self.profile: str | None = None  # the agent that owns it (None: the gateway's own)
+        self.desktop_open = False  # a Desktop window has it open (live, with no glasses subscriber)
 
 
 class Conn:
@@ -130,6 +131,11 @@ class FakeGateway:
             {"role": "user", "content": "Rename parse() to parse_text()."},
             {"role": "assistant", "content": "Done, 4 call sites updated."}]))
         c1.profile = "coding"
+        c1.desktop_open = True  # the coding chat that is "currently active" on Desktop
+        c2 = self.add(FakeSession("c2", "Fix flaky tests", age=9000, messages=[
+            {"role": "user", "content": "Why is test_sync flaky?"},
+            {"role": "assistant", "content": "A race on the temp dir; fixed."}]))
+        c2.profile = "coding"
         for i in range(int(os.environ.get("FAKE_SESSIONS", "0"))):
             self.add(FakeSession(f"old{i}", f"Older chat {i + 1}", age=86_400 * (i + 2)))
 
@@ -244,11 +250,17 @@ class FakeGateway:
             return {"profiles": [{"name": "default", "path": "/fake", "is_default": True},
                                  {"name": "coding", "path": "/fake/profiles/coding"}]}
         if method == "session.list":
+            # Like the real gateway: a session some client has open is in the live feed only;
+            # the stored feed lists the closed ones (gateway/session_listing.py).
+            stored = p.get("scope", "live") == "stored"
             rows = [{"session_id": s.sid, "id": s.sid, "title": s.title, "source": s.source,
                      "started_at": s.last_active, "last_active_at": s.last_active,
                      "message_count": len(s.messages), "running": False}
-                    for s in self.sessions.values() if s.profile == p.get("profile")]
-            return {"sessions": rows, "scope": p.get("scope", "stored"), "next_cursor": None}
+                    for s in self.sessions.values()
+                    if s.profile == p.get("profile")
+                    and bool(s.subscribers or s.desktop_open) != stored]
+            return {"sessions": rows, "scope": "stored" if stored else "live",
+                    "next_cursor": None}
         if method == "session.transcript":
             s = self._session(p)
             return {"session_id": s.sid, "next_cursor": None, "reset": False,

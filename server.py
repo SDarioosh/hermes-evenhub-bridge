@@ -188,7 +188,8 @@ class BridgeServer:
             if handler is None or not isinstance(name, str) or not name:
                 await ws.send(P.error("bad message"))
             else:
-                await handler(chat_id, name)
+                # `chat: false` (optional, default true): switch profile, don't start a chat.
+                await handler(chat_id, name, msg.get("chat") is not False)
         elif t == "prompt.reply":
             pid, choice, text = msg.get("id"), msg.get("choice"), msg.get("text")
             if (not isinstance(pid, str) or not pid

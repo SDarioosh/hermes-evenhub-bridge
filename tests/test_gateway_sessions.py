@@ -484,6 +484,42 @@ def test_profile_command_phrasings():
         assert parse(other) is None, other
 
 
+async def test_profile_switch_without_a_chat_lists_that_agents_chats(rig):
+    before = await new_chat(rig)
+    rig.clear()
+    creates = len(rig.calls("session.create"))
+    await rig.s.on_profile_set("g2", "coding", new_chat=False)
+    # No chat was started or opened, and the device stayed in the chat it had.
+    assert len(rig.calls("session.create")) == creates
+    assert not rig.frames(t="active") and not rig.frames(t="history")
+    assert rig.s._session_by_chat["g2"] == before
+    assert rig.frames(t="profile")[-1] == {
+        "t": "profile", "ok": True, "text": "Now on profile coding.", "current": "coding"}
+    assert [f["t"] for f in rig.frames()][-2:] == ["sessions", "profile"]
+    # The list is that agent's: the chat open on Desktop (live feed only) and the closed one.
+    ids = {i["id"] for i in rig.frames(t="sessions")[-1]["items"]}
+    assert ids == {"c1", "c2"}
+    assert json.loads(rig.s._state_path.read_text())["profiles"]["devices"] == {"g2": "coding"}
+    # A new chat from that list starts in the profile.
+    await rig.s.on_sessions_new("g2")
+    assert rig.calls("session.create")[-1]["profile"] == "coding"
+    # An unknown profile still changes nothing.
+    rig.clear()
+    await rig.s.on_profile_set("g2", "nope", new_chat=False)
+    assert rig.frames(t="profile")[-1]["ok"] is False and not rig.frames(t="sessions")
+    assert rig.s._device_profile == {"g2": "coding"}
+
+
+async def test_another_profiles_list_includes_chats_that_are_open(rig):
+    """The stored feed omits a chat some client has open; the list must still show it."""
+    await rig.s.on_profile_set("g2", "coding", new_chat=False)
+    scopes = {p["scope"] for p in rig.calls("session.list") if p.get("profile") == "coding"}
+    assert scopes == {"live", "stored"}
+    items = rig.frames(t="sessions")[-1]["items"]
+    assert {i["id"] for i in items} == {"c1", "c2"}
+    assert [i["id"] for i in items].count("c1") == 1
+
+
 async def test_profile_picker_frames(rig):
     await rig.s.on_profiles_list("g2")
     assert rig.frames(t="profiles")[-1] == {"t": "profiles", "current": "default", "items": [

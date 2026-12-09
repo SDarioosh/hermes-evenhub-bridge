@@ -227,7 +227,8 @@ async def test_hello_ok_advertises_models_and_routes_model_frames():
 async def test_profile_frames_route_to_a_profile_aware_adapter_only():
     class ProfileAdapter(FakeAdapter):
         async def on_profiles_list(self, chat_id): self.calls.append(("profiles", chat_id))
-        async def on_profile_set(self, chat_id, name): self.calls.append(("profile", chat_id, name))
+        async def on_profile_set(self, chat_id, name, new_chat=True):
+            self.calls.append(("profile", chat_id, name, new_chat))
 
     srv, reg, ad, port = await _serve(adapter=ProfileAdapter())
     try:
@@ -235,10 +236,14 @@ async def test_profile_frames_route_to_a_profile_aware_adapter_only():
             await asyncio.wait_for(ws.recv(), 2)  # hello.ok
             await ws.send(json.dumps({"t": "profiles.list"}))
             await ws.send(json.dumps({"t": "profile.set", "name": "coding"}))
+            await ws.send(json.dumps({"t": "profile.set", "name": "default", "chat": False}))
             await ws.send(json.dumps({"t": "profile.set"}))  # no name
             err = json.loads(await asyncio.wait_for(ws.recv(), 2))
             assert err["t"] == "error"
-        assert ("profiles", "g2") in ad.calls and ("profile", "g2", "coding") in ad.calls
+        assert ("profiles", "g2") in ad.calls
+        # A new chat unless the app says `chat: false`.
+        assert ("profile", "g2", "coding", True) in ad.calls
+        assert ("profile", "g2", "default", False) in ad.calls
     finally:
         await srv.stop()
     # An adapter without profiles (the messaging route) refuses them.
