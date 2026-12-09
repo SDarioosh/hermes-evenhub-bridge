@@ -24,7 +24,7 @@ log = logging.getLogger("hermes-evenhub-bridge")
 _MAX_PCM_BYTES = int(os.environ.get("EVENHUB_MAX_PCM_BYTES", 8 * 1024 * 1024))
 
 # Optional features the glasses app may use; it hides any UI the bridge lacks.
-CAPS = {"models": True, "queue": True, "prompts": True}
+CAPS = {"models": True, "queue": True, "prompts": True, "projects": True}
 
 # `text` frames may carry `mode`: "queue" runs the message after the current turn, "now"
 # stops the current turn and runs it next. Anything else is a plain message.
@@ -159,7 +159,13 @@ class BridgeServer:
             else:
                 await self._adapter.on_sessions_switch(chat_id, sid)
         elif t == "sessions.new":
-            await self._adapter.on_sessions_new(chat_id)
+            project = msg.get("project")
+            if project is not None and (not isinstance(project, str) or not project):
+                await ws.send(P.error("bad message"))
+            elif project:
+                await self._adapter.on_sessions_new(chat_id, project=project)
+            else:
+                await self._adapter.on_sessions_new(chat_id)
         elif t == "stop":
             await self._adapter.on_stop(chat_id)
         elif t == "models.list":

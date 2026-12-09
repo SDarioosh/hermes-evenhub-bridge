@@ -9,17 +9,24 @@ def session_items(
     entries: Iterable[Any],
     title_for: Callable[[str], str | None],
     rich_sessions: Iterable[Mapping[str, Any]] = (),
+    project_of: Callable[[Mapping[str, Any]], str | None] | None = None,
 ) -> list[dict[str, Any]]:
     by_id: dict[str, dict[str, Any]] = {}
+    projects: dict[str, str] = {}
     for row in rich_sessions:
         item = slim_rich_session(row)
         if item is not None:
             by_id[item["id"]] = item
+            pid = project_of(row) if project_of else None
+            if pid:
+                projects[item["id"]] = pid
     for entry in entries:
         item = slim_session(entry, title_for)
         existing = by_id.get(item["id"])
         if existing is None or item["updated"] > existing["updated"]:
             by_id[item["id"]] = item
+    for sid, pid in projects.items():
+        by_id[sid]["project"] = pid
     return sorted(by_id.values(), key=lambda item: item["updated"], reverse=True)
 
 

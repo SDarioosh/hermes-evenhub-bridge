@@ -16,7 +16,7 @@ audio stream). Every frame has a `t` (type) field.
 | `stop` | — | Interrupt the current turn (`/stop`) and drop the queue. |
 | `sessions.list` | — | Request the session list. |
 | `sessions.switch` | `id` | Switch the active session. Answered by `active` + `history`, or by `error` + `history` with `ok=false` when Hermes refuses the switch. Switching to the session already open reloads its history (the app does this after a reconnect). |
-| `sessions.new` | — | Start a new session (`/new`). Answered by `active` + `sessions` + `history`, or by `error` when Hermes could not start one. |
+| `sessions.new` | `project?` | Start a new session (`/new`). Answered by `active` + `sessions` + `history`, or by `error` when Hermes could not start one. With `project` (`caps.projects`, a project id from `sessions`), the chat runs its commands in that project's folder and is filed under the project once its first turn is stored; `error` when the project has no folder on this machine. |
 | `audio.start` / `audio.stop` | — | Bracket a PCM stream; raw binary frames in between are the audio. |
 | `models.list` | — | Ask for the model choices (runs Hermes's `/model`; answered by `models`). |
 | `model.set` | `provider`, `model` | Switch this device's chat route to a model (`/model <model> --provider <provider> --session`; answered by `model`). |
@@ -26,13 +26,13 @@ audio stream). Every frame has a `t` (type) field.
 
 | Frame | Payload | Meaning |
 |---|---|---|
-| `hello.ok` | `active`, `caps`, `busy`, `queued`, `prompts?` | Handshake accepted. `caps.prompts: true` means approvals and questions can come as `prompt` cards; `prompts` lists the ones still waiting (they survive a reconnect). `caps.queue: true` means `text` accepts `mode`, and `queued` is what is waiting now (it survives a reconnect). `caps.models: true` means `models.list` / `model.set` are supported. `busy: true` means a turn is still running for this device (a reconnect mid-reply), so its `turn.done` is still to come. |
+| `hello.ok` | `active`, `caps`, `busy`, `queued`, `prompts?` | Handshake accepted. `caps.projects: true` means `sessions` groups chats by Hermes project and `sessions.new` takes a `project`. `caps.prompts: true` means approvals and questions can come as `prompt` cards; `prompts` lists the ones still waiting (they survive a reconnect). `caps.queue: true` means `text` accepts `mode`, and `queued` is what is waiting now (it survives a reconnect). `caps.models: true` means `models.list` / `model.set` are supported. `busy: true` means a turn is still running for this device (a reconnect mid-reply), so its `turn.done` is still to come. |
 | `assistant.delta` | `text` | Append-only chunk of the reply. |
 | `tool.start` / `tool.end` | `name`, `ok` | A tool began / finished. |
 | `turn.done` | — | The turn is complete (the gateway's per-turn guard cleared) and nothing is queued. |
 | `queue` | `items` | The queued messages in run order, sent whenever the queue changes (`[]` when it empties or a different chat is opened). |
 | `turn.start` | `text` | A message sent with a `mode` started running as a turn (sent instead of `turn.done` when a queued message follows). |
-| `sessions` | `items`, `active` | The session list. |
+| `sessions` | `items`, `active`, `projects?` | The session list. With `caps.projects`, an item may carry `project` (the id of the Hermes project it belongs to: its row's project, else the project folder its working directory is in), and `projects` lists `{id, name, count}` for up to 10 projects, most recently used first. |
 | `active` | `id` | The active session changed. |
 | `history` | `id`, `items`, `ok` | Stored user/assistant stream items for a session; `ok=false` means history could not be loaded. |
 | `transcript` | `text` | A voice transcription result. |
