@@ -68,6 +68,24 @@ class FakeDB:
         return self.store.titles.get(session_id)
 
 
+def _long_chat() -> list[dict]:
+    """Six exchanges, some replies several screens long and the last one short."""
+    log: list[dict] = []
+    for n, (q, lines) in enumerate([
+        ("What does the Athena deploy pipeline do?", 9),
+        ("Which step failed last night?", 3),
+        ("How do I rerun the canary?", 12),
+        ("Is the database migration safe?", 6),
+        ("What changed in the last release?", 10),
+        ("Is the Athena deploy done?", 2),
+    ], start=1):
+        log.append({"role": "user", "content": q})
+        log.append({"role": "assistant", "content": "\n".join(
+            f"Q{n} point {i}: the pipeline runs lint, unit tests and a canary before it promotes."
+            for i in range(1, lines + 1))})
+    return log
+
+
 class FakeStore:
     def __init__(self):
         self.titles = {"s1": "Deploy status for Athena", "s2": "Grocery list ideas"}
@@ -77,6 +95,9 @@ class FakeStore:
             "s2": [{"role": "user", "content": "Ideas for dinner?"},
                    {"role": "assistant", "content": "Tacos, pasta, or a stir fry."}],
         }
+        # FAKE_LONG_CHAT=1 gives "Deploy status" a long history, to test opening and scrolling it.
+        if os.environ.get("FAKE_LONG_CHAT"):
+            self.messages["s1"] = _long_chat()
         self.sessions = [_entry("s1", "Deploy status", 120), _entry("s2", "Groceries", 7200)]
         # FAKE_SESSIONS=40 adds older chats, to page through a long list.
         for i in range(int(os.environ.get("FAKE_SESSIONS", "0"))):
@@ -84,8 +105,10 @@ class FakeStore:
         self._db = FakeDB(self)
         self.n = 0
         # Like Hermes: a route has no entry until the device first chats or starts a session,
-        # and switch_session refuses (None) until it has one.
+        # and switch_session refuses (None) until it has one. Once routed, the route remembers
+        # the chat it was switched to, so the next turn lands there.
         self.routed = False
+        self.current = None
 
     def list_sessions(self, active_minutes=None):
         return list(self.sessions)
@@ -93,18 +116,24 @@ class FakeStore:
     def switch_session(self, session_key, target_session_id):
         if not self.routed:
             return None
-        return next((e for e in self.sessions if e.session_id == target_session_id), None)
+        e = next((e for e in self.sessions if e.session_id == target_session_id), None)
+        if e is not None:
+            self.current = e
+        return e
 
     def reset_session(self, session_key, display_name=None):
         self.routed = True
         self.n += 1
         e = _entry(f"new{self.n}", display_name or "New session", 0)
         self.sessions.insert(0, e)
+        self.current = e
         return e
 
     def get_or_create_session(self, source, force_new=False):
         self.routed = True
-        return self.sessions[0]
+        if self.current is None:
+            self.current = self.sessions[0]
+        return self.current
 
 
 class FakeHermes:
@@ -161,6 +190,10 @@ class FakeHermes:
                     pass
                 await self.a._registry.send_frame(chat_id, P.tool_end("execute_code"))
             reply = f"[{self.current[0]}] You said: {text}"
+            # FAKE_REPLY_LINES=20 makes the answer that many lines long (a multi-screen reply).
+            extra = int(os.environ.get("FAKE_REPLY_LINES", "0"))
+            if extra:
+                reply += "".join(f"\nLine {i}: the canary passed and the deploy is promoted." for i in range(1, extra + 1))
             steps = max(2, int(float(os.environ.get("FAKE_REPLY_SECONDS", "0.8")) / 0.4))
             await asyncio.sleep(0.4)
             await self.a.send(chat_id, reply[: len(reply) // steps])
@@ -182,7 +215,8 @@ class FakeTranscriber:
         every = int(os.environ.get("FAKE_ASR_FAIL_EVERY", "0"))
         if every and self.calls % every == 0:
             raise RuntimeError("fake ASR failure")
-        return "What is the status of my projects?"
+        # Numbered, so each message is easy to tell apart on screen.
+        return f"Question {self.calls}: what is the status of my projects?"
 
 
 async def main() -> None:
