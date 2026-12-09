@@ -24,7 +24,11 @@ log = logging.getLogger("hermes-evenhub-bridge")
 _MAX_PCM_BYTES = int(os.environ.get("EVENHUB_MAX_PCM_BYTES", 8 * 1024 * 1024))
 
 # Optional features the glasses app may use; it hides any UI the bridge lacks.
-CAPS = {"models": True}
+CAPS = {"models": True, "queue": True}
+
+# `text` frames may carry `mode`: "queue" runs the message after the current turn, "now"
+# stops the current turn and runs it next. Anything else is a plain message.
+TEXT_MODES = ("queue", "now")
 
 # The glasses app drops a socket that has been silent for 45 s, so an idle connection (or a
 # long tool call) must still carry an app-level frame. WebSocket pings don't reach the app.
@@ -82,7 +86,8 @@ class BridgeServer:
         try:
             # busy: a turn is still running, so a reconnecting app keeps waiting for turn.done.
             await ws.send(P.hello_ok(active=self._adapter_active(chat_id), caps=CAPS,
-                                     busy=self._adapter_busy(chat_id)))
+                                     busy=self._adapter_busy(chat_id),
+                                     queued=self._adapter_queued(chat_id)))
             pcm: bytearray | None = None
             async for raw in ws:
                 if isinstance(raw, (bytes, bytearray)):
@@ -138,7 +143,11 @@ class BridgeServer:
             if text is None:
                 await ws.send(P.error("bad message"))
             else:
-                await self._adapter.on_text(chat_id, text)
+                mode = msg.get("mode")
+                if mode in TEXT_MODES:
+                    await self._adapter.on_text(chat_id, text, mode=mode)
+                else:
+                    await self._adapter.on_text(chat_id, text)
         elif t == "sessions.list":
             await self._adapter.on_sessions_list(chat_id)
         elif t == "sessions.switch":
@@ -166,6 +175,13 @@ class BridgeServer:
             return bool(is_busy(chat_id)) if callable(is_busy) else False
         except Exception:
             return False
+
+    def _adapter_queued(self, chat_id: str) -> list:
+        queued = getattr(self._adapter, "queued_messages", None)
+        try:
+            return list(queued(chat_id)) if callable(queued) else []
+        except Exception:
+            return []
 
     def _adapter_active(self, chat_id: str) -> str:
         return getattr(self._adapter, "_session_by_chat", {}).get(chat_id, "")

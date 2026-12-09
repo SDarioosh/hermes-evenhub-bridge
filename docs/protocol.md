@@ -12,8 +12,8 @@ audio stream). Every frame has a `t` (type) field.
 | Frame | Payload | Meaning |
 |---|---|---|
 | `hello` | `token`, `device` | Authenticate + identify the device (this is the `chat_id`). |
-| `text` | `text` | A typed/confirmed message → starts a turn. |
-| `stop` | — | Interrupt the current turn (`/stop`). |
+| `text` | `text`, `mode?` | A typed/confirmed message → starts a turn. `mode` (`caps.queue`): `queue` runs it after the running turn, `now` interrupts that turn and runs it next, ahead of the queue. Either mode runs at once when nothing is running or waiting (answered by `turn.start`). Without `mode`, Hermes's `busy_input_mode` applies. |
+| `stop` | — | Interrupt the current turn (`/stop`) and drop the queue. |
 | `sessions.list` | — | Request the session list. |
 | `sessions.switch` | `id` | Switch the active session. Answered by `active` + `history`, or by `error` + `history` with `ok=false` when Hermes refuses the switch. Switching to the session already open reloads its history (the app does this after a reconnect). |
 | `sessions.new` | — | Start a new session (`/new`). Answered by `active` + `sessions` + `history`, or by `error` when Hermes could not start one. |
@@ -25,10 +25,12 @@ audio stream). Every frame has a `t` (type) field.
 
 | Frame | Payload | Meaning |
 |---|---|---|
-| `hello.ok` | `active`, `caps`, `busy` | Handshake accepted. `caps.models: true` means `models.list` / `model.set` are supported. `busy: true` means a turn is still running for this device (a reconnect mid-reply), so its `turn.done` is still to come. |
+| `hello.ok` | `active`, `caps`, `busy`, `queued` | Handshake accepted. `caps.queue: true` means `text` accepts `mode`, and `queued` is what is waiting now (it survives a reconnect). `caps.models: true` means `models.list` / `model.set` are supported. `busy: true` means a turn is still running for this device (a reconnect mid-reply), so its `turn.done` is still to come. |
 | `assistant.delta` | `text` | Append-only chunk of the reply. |
 | `tool.start` / `tool.end` | `name`, `ok` | A tool began / finished. |
-| `turn.done` | — | The turn is complete (the gateway's per-turn guard cleared). |
+| `turn.done` | — | The turn is complete (the gateway's per-turn guard cleared) and nothing is queued. |
+| `queue` | `items` | The queued messages in run order, sent whenever the queue changes (`[]` when it empties or a different chat is opened). |
+| `turn.start` | `text` | A message sent with a `mode` started running as a turn (sent instead of `turn.done` when a queued message follows). |
 | `sessions` | `items`, `active` | The session list. |
 | `active` | `id` | The active session changed. |
 | `history` | `id`, `items`, `ok` | Stored user/assistant stream items for a session; `ok=false` means history could not be loaded. |
@@ -49,3 +51,21 @@ While a turn is running, `models.list` and `model.set` are answered at once (emp
 with a note, or `model` with `ok=false`): Hermes refuses `/model` mid-turn, and waiting for its
 reply would capture the turn's own output. A new `text` turn also ends any pending wait.
 Provider and model must match `[A-Za-z0-9][A-Za-z0-9._:/@+-]*` (no spaces, never a flag).
+
+## Queued messages
+
+The bridge, not Hermes, holds messages sent with a `mode` while a turn runs, so the result is
+the same whatever the user's `busy_input_mode`, and the app learns exactly when each one starts.
+When the running turn's guard clears, the bridge pops the next message, sends `queue` and
+`turn.start`, and runs it as a normal turn; `turn.done` comes only once the queue is empty.
+`now` uses the adapter's `interrupt_session_activity` (the per-session interrupt a connector's
+stop uses), so it stops the turn without `/stop`'s killing of the chat's background processes.
+The queue belongs to the open chat: `sessions.switch` to another session, `sessions.new` and
+`stop` drop it; re-opening the same session (as after a reconnect) keeps it.
+
+## Display defaults
+
+The platform registers `display_overrides` with `tool_progress: off` and
+`long_running_notifications: false`: tool activity reaches the app as `tool.*` frames, which it
+shows as a short status, so Hermes's progress bubbles and "still working" notes would only
+clutter the thread. `display.platforms.even_g2.*` in `config.yaml` still overrides both.

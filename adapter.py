@@ -60,6 +60,8 @@ class EvenG2Adapter(BasePlatformAdapter):
         # chat_id -> monotonic deadline: a /model reply we route as a frame, not chat text.
         self._awaiting_models: dict[str, float] = {}
         self._awaiting_model_set: dict[str, float] = {}
+        # chat_id -> messages sent while a turn was running, run one per turn in this order.
+        self._queued: dict[str, list[str]] = {}
 
     @property
     def bound_port(self) -> int:
@@ -208,6 +210,9 @@ class EvenG2Adapter(BasePlatformAdapter):
         await self._registry.send_frame(chat_id, P.sessions(items, active))
 
     async def on_sessions_switch(self, chat_id: str, target_id: str) -> None:
+        # The app also re-sends the open chat after a reconnect; that keeps its queue.
+        if self._session_by_chat.get(chat_id) != target_id:
+            await self._clear_queue(chat_id)
         source = self._source_for(chat_id)
         session_key = self._session_key_for(source)
         try:
@@ -398,6 +403,7 @@ class EvenG2Adapter(BasePlatformAdapter):
                     self._suppressed_command_output.pop(chat_id, None)
 
     async def on_sessions_new(self, chat_id: str) -> None:
+        await self._clear_queue(chat_id)
         source = self._source_for(chat_id)
         session_key = self._session_key_for(source)
         try:
@@ -478,7 +484,16 @@ class EvenG2Adapter(BasePlatformAdapter):
             chat_id, f"/model {model} --provider {provider} --session")
 
     async def on_stop(self, chat_id: str) -> None:
+        await self._clear_queue(chat_id)
         await self._dispatch_command(chat_id, "/stop")
+
+    def queued_messages(self, chat_id: str) -> list[str]:
+        return list(self._queued.get(chat_id, ()))
+
+    async def _clear_queue(self, chat_id: str) -> None:
+        """Queued messages belong to the chat they were spoken in: drop them when it changes."""
+        if self._queued.pop(chat_id, None):
+            await self._registry.send_frame(chat_id, P.queue([]))
 
     def _ensure_home_channel(self, chat_id: str) -> None:
         """Set EVEN_G2_HOME_CHANNEL once so Hermes stops prompting to set a home
@@ -495,7 +510,48 @@ class EvenG2Adapter(BasePlatformAdapter):
         except Exception as e:  # persistence is best-effort; process env still suppresses it
             log.warning("could not persist %s: %s", env_key, e)
 
-    async def on_text(self, chat_id: str, text: str) -> None:
+    async def on_text(self, chat_id: str, text: str, mode: str | None = None) -> None:
+        """A message from the glasses. With a `mode` the bridge decides when it runs:
+        "queue" waits for the running turn to finish, "now" stops it and runs next. Without
+        one it goes straight to Hermes, whose busy_input_mode then applies."""
+        if mode in ("queue", "now"):
+            # Anything already waiting runs first, so a message never jumps the queue it joined.
+            if self._is_busy(chat_id) or self._queued.get(chat_id):
+                await self._enqueue(chat_id, text, now=(mode == "now"))
+                return
+            await self._registry.send_frame(chat_id, P.turn_start(text))
+        await self._start_turn(chat_id, text)
+
+    async def _enqueue(self, chat_id: str, text: str, *, now: bool) -> None:
+        queue = self._queued.setdefault(chat_id, [])
+        if now:
+            queue.insert(0, text)
+        else:
+            queue.append(text)
+        await self._registry.send_frame(chat_id, P.queue(queue))
+        session_key = self._session_key_for(self._source_for(chat_id))
+        if now:
+            # The same interrupt a connector's /stop uses: the running agent stops at its next
+            # check, without /stop's killing of the chat's background processes.
+            interrupt = getattr(self, "interrupt_session_activity", None)
+            if callable(interrupt):
+                await interrupt(session_key, chat_id)
+        # A turn the bridge did not start (a cron wake, a restart) has no poller to drain the
+        # queue when it ends; start one.
+        poller = self._poller_tasks.get(chat_id)
+        if poller is None or poller.done():
+            self._poller_tasks[chat_id] = asyncio.create_task(
+                self._emit_done_when_idle(session_key, chat_id))
+
+    async def _start_queued_turn(self, chat_id: str, text: str) -> None:
+        try:
+            await self._start_turn(chat_id, text)
+        except Exception:
+            log.exception("queued message failed to start for %s", chat_id)
+            await self._registry.send_frame(chat_id, P.error("couldn't send the queued message"))
+            await self._registry.send_frame(chat_id, P.turn_done())
+
+    async def _start_turn(self, chat_id: str, text: str) -> None:
         # A new turn's reply is chat text, never the answer to an earlier /model.
         self._awaiting_models.pop(chat_id, None)
         self._awaiting_model_set.pop(chat_id, None)
@@ -533,6 +589,18 @@ class EvenG2Adapter(BasePlatformAdapter):
                 await asyncio.sleep(self._idle_poll_seconds)
                 while session_key in self._active_sessions:
                     await asyncio.sleep(self._idle_poll_seconds)
+            queue = self._queued.get(chat_id)
+            if queue:
+                # The turn is over and a message is waiting: run it instead of reporting done.
+                # A task, not an await: the next turn replaces this poller, which must not
+                # cancel itself while starting it.
+                text = queue.pop(0)
+                if not queue:
+                    self._queued.pop(chat_id, None)
+                await self._registry.send_frame(chat_id, P.queue(queue))
+                await self._registry.send_frame(chat_id, P.turn_start(text))
+                asyncio.create_task(self._start_queued_turn(chat_id, text))
+                return
             await self.on_sessions_list(chat_id)
             await self._registry.send_frame(chat_id, P.turn_done())
         finally:
