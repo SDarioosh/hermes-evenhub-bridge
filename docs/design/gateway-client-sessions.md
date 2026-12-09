@@ -1,6 +1,13 @@
 # Design: glasses chats as gateway-client (LOCAL) sessions
 
-Status: **proposal, for review**. No code yet.
+Status: **accepted, implemented** (`EVENHUB_SESSION_MODE=gateway`, default `adapter`).
+
+Decisions after review: source `gui`; tickets from `tickets --serve`; old `even_g2` chats open
+read-only; Stop only interrupts; the app ships `caps.live`; ntfy is left for later. `now` turned
+out to have a clean way ahead of Desktop's queue: `session.redirect` hands the message to the
+running turn (the same thing Desktop does when you type while Hermes answers in its default
+interrupt mode), so it no longer waits behind anything queued; when no turn can take it, the
+cancel-and-resubmit fallback in §5.3 applies.
 Branch: `feature/gateway-client-sessions`.
 
 ## 1. Problem

@@ -11,6 +11,8 @@
 | `model_picker.py` | Trims Hermes's `/model` picker rows to what fits the glasses list, and validates provider/model ids before they go on a `/model` line. No gateway imports. |
 | `connections.py` | Maps `chat_id → websocket` and holds per-chat `StreamState` (the delta cursor). Survives reconnects without dropping a newer socket. |
 | `asr/` | Pluggable transcription: a registry of backends with automatic whisper fallback. |
+| `gateway_link.py` | Gateway-client mode: keeps one ticketed `/api/ws` connection up (`hermes gateway tickets --serve --json`), JSON-RPC requests, the ordered event stream, reconnects. No Hermes imports. |
+| `gateway_sessions.py` | Gateway-client mode: the `on_*` handlers mapped onto gateway methods (`session.create/resume`, `prompt.submit`, `session.redirect/interrupt`, `approval/clarify.respond`, `model.options`, `session.mutate`) and the event stream back onto frames. No Hermes imports; the adapter hands it the session list and history readers. |
 | `hooks.py` | Global tool-call hooks → `tool.start`/`tool.end`, scheduled onto the adapter's loop via `run_coroutine_threadsafe` (hooks may fire off-loop). |
 | `net.py` | Discovers the reachable bridge URL (Tailscale MagicDNS → Tailscale IP → LAN IP) and the bind host. |
 | `setup_flow.py` | Explicit dashboard/CLI setup for the prescribed private WSS path: token generation, loopback env persistence, Tailscale Serve activation, and public URL persistence. |

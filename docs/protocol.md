@@ -11,8 +11,8 @@ audio stream). Every frame has a `t` (type) field.
 
 | Frame | Payload | Meaning |
 |---|---|---|
-| `hello` | `token`, `device`, `caps?` | Authenticate + identify the device (this is the `chat_id`). `caps.prompts: true` says the app draws approval / question cards (`prompt`); without it Hermes's plain-text prompts are sent as chat text. |
-| `text` | `text`, `mode?` | A typed/confirmed message → starts a turn. `mode` (`caps.queue`): `queue` runs it after the running turn, `now` interrupts that turn and runs it next, ahead of the queue. Either mode runs at once when nothing is running or waiting (answered by `turn.start`). Without `mode`, Hermes's `busy_input_mode` applies. |
+| `hello` | `token`, `device`, `caps?` | Authenticate + identify the device (this is the `chat_id`). `caps.prompts: true` says the app draws approval / question cards (`prompt`); without it Hermes's plain-text prompts are sent as chat text. `caps.live: true` says the app shows turns started on another surface (`turn.start` with `from`). |
+| `text` | `text`, `mode?` | A typed/confirmed message → starts a turn. `mode` (`caps.queue`): `queue` runs it after the running turn, `now` interrupts that turn and runs it next, ahead of the queue. Either mode runs at once when nothing is running or waiting (answered by `turn.start`). Without `mode`, Hermes's `busy_input_mode` applies. With `caps.gateway`, `now` redirects the running turn (it answers this message next, ahead of anything queued, Desktop's queue included), and a `text` to a `readonly` chat is answered by `error`. |
 | `stop` | — | Interrupt the current turn (`/stop`) and drop the queue. |
 | `sessions.list` | — | Request the session list. |
 | `sessions.switch` | `id` | Switch the active session. Answered by `active` + `history`, or by `error` + `history` with `ok=false` when Hermes refuses the switch. Switching to the session already open reloads its history (the app does this after a reconnect). |
@@ -26,13 +26,13 @@ audio stream). Every frame has a `t` (type) field.
 
 | Frame | Payload | Meaning |
 |---|---|---|
-| `hello.ok` | `active`, `caps`, `busy`, `queued`, `prompts?` | Handshake accepted. `caps.projects: true` means `sessions` groups chats by Hermes project and `sessions.new` takes a `project`. `caps.prompts: true` means approvals and questions can come as `prompt` cards; `prompts` lists the ones still waiting (they survive a reconnect). `caps.queue: true` means `text` accepts `mode`, and `queued` is what is waiting now (it survives a reconnect). `caps.models: true` means `models.list` / `model.set` are supported. `busy: true` means a turn is still running for this device (a reconnect mid-reply), so its `turn.done` is still to come. |
+| `hello.ok` | `active`, `caps`, `busy`, `queued`, `prompts?` | Handshake accepted. `caps.gateway: true` means the bridge is a gateway client (`EVENHUB_SESSION_MODE=gateway`): glasses chats are LOCAL sessions that continue on Desktop, and `sessions` items may be `readonly`. `caps.live: true` means turns started elsewhere on the open chat are streamed to an app that sent `caps.live` (else the chat's `history` is resent when such a turn ends). `caps.projects: true` means `sessions` groups chats by Hermes project and `sessions.new` takes a `project`. `caps.prompts: true` means approvals and questions can come as `prompt` cards; `prompts` lists the ones still waiting (they survive a reconnect). `caps.queue: true` means `text` accepts `mode`, and `queued` is what is waiting now (it survives a reconnect). `caps.models: true` means `models.list` / `model.set` are supported. `busy: true` means a turn is still running for this device (a reconnect mid-reply), so its `turn.done` is still to come. |
 | `assistant.delta` | `text` | Append-only chunk of the reply. |
 | `tool.start` / `tool.end` | `name`, `ok` | A tool began / finished. |
 | `turn.done` | — | The turn is complete (the gateway's per-turn guard cleared) and nothing is queued. |
 | `queue` | `items` | The queued messages in run order, sent whenever the queue changes (`[]` when it empties or a different chat is opened). |
-| `turn.start` | `text` | A message sent with a `mode` started running as a turn (sent instead of `turn.done` when a queued message follows). |
-| `sessions` | `items`, `active`, `projects?` | The session list. With `caps.projects`, an item may carry `project` (the id of the Hermes project it belongs to: its row's project, else the project folder its working directory is in), and `projects` lists `{id, name, count}` for up to 10 projects, most recently used first. |
+| `turn.start` | `text`, `from?` | A message sent with a `mode` started running as a turn (sent instead of `turn.done` when a queued message follows). With `from` (`caps.live`), a turn started on another surface: `desktop` (or the client's kind) with the message it sent, or `hermes` for an automation, whose `text` is empty. It ends with `turn.done` like the glasses' own. |
+| `sessions` | `items`, `active`, `projects?` | The session list. With `caps.gateway`, an item may carry `readonly: true`: a chat started on a messaging platform (an old glasses chat, Telegram, …) that can be opened and read but not continued. With `caps.projects`, an item may carry `project` (the id of the Hermes project it belongs to: its row's project, else the project folder its working directory is in), and `projects` lists `{id, name, count}` for up to 10 projects, most recently used first. |
 | `active` | `id` | The active session changed. |
 | `history` | `id`, `items`, `ok` | Stored user/assistant stream items for a session; `ok=false` means history could not be loaded. |
 | `transcript` | `text` | A voice transcription result. |
@@ -86,3 +86,23 @@ A `text` frame that arrives while a question waits for this chat answers that qu
 own text matching: an option number or label, or any text for an open question) instead of
 joining the queue behind the turn that asked; with a `mode` the bridge answers `turn.start` for
 it, so the app shows it in the thread.
+
+## Gateway-client mode (`caps.gateway`)
+
+With `EVENHUB_SESSION_MODE=gateway` the bridge talks to Hermes the way Desktop does, over the
+gateway's `/api/ws` socket (tickets from `hermes gateway tickets --serve --json`), instead of as
+a messaging platform. The frames above keep their meaning; what changes behind them:
+
+- `sessions.new` creates a LOCAL session (`session.create`, source `gui`, client `even-g2`), in the
+  project's folder with `project`. Desktop can continue it with attachments, large pastes,
+  projects and branching, and watch the glasses' turns live (and the other way round).
+- Chats started on a messaging platform (old `even_g2` chats) are `readonly`.
+- `text` is `prompt.submit`; the model also gets a per-turn note that it is talking to the
+  glasses (`api_text`), the stored message is the wearer's words. `queue` uses Hermes's own queue,
+  so Desktop sees the glasses' queued messages. `now` is `session.redirect`.
+- `stop` drops this device's queued messages and interrupts the turn (`hold_queue`): background
+  processes keep running, unlike `/stop`.
+- `models.list` / `model.set` read `model.options` and change the open chat's model
+  (`session.mutate`); the pick is also used for the glasses' next new chats.
+- Tool activity, approvals and questions come from the gateway's event stream. Approvals and
+  questions answered on Desktop take the card off the glasses (`prompt.done`).

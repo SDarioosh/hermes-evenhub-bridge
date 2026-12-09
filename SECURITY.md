@@ -45,6 +45,13 @@ Deploy accordingly:
 - **Write-only token rotation** — dashboard and CLI token regeneration replace
   `EVENHUB_BRIDGE_TOKEN` and show only the newly generated value. Existing stored tokens are
   never revealed, and the Hermes Gateway must restart before a regenerated token is active.
+- **Gateway tickets stay in memory** (`EVENHUB_SESSION_MODE=gateway`) — the bridge runs
+  `hermes gateway tickets --serve --json` (argument list, no shell) and dials the gateway's
+  loopback `/api/ws` with one single-use, 30-second ticket per connection. Tickets are never
+  logged, stored or put in an error; the gateway socket gets its own logger that never logs
+  handshake headers. That connection holds an interactive grant (create, submit, approve on the
+  profile's chats): the glasses token is the trust boundary for it, as it already is for the
+  chats the glasses can open.
 
 ## Trust assumptions
 
