@@ -43,6 +43,22 @@ audio stream). Every frame has a `t` (type) field.
 | `prompt.done` | `id` | The prompt was answered, withdrawn or timed out, or its turn ended: take it off the screen. |
 | `error` | `msg` | A recoverable error; the connection stays open. A failed transcription is reported as an `error`, not an empty `transcript`. |
 
+## Profiles (gateway mode)
+
+With `caps.gateway`, a `text` frame whose text is `/profile` or `/profile <name>` is a bridge
+command, not a message to the model. `/profile` lists the Hermes profiles (agents) and marks the
+device's current one; `/profile <name>` (any profile the gateway serves, or `default`) starts a new
+chat in that profile and keeps new chats there until it is changed. The answer is an ordinary
+`assistant.delta` + `turn.done` (and `turn.start` first when `mode` was set), followed by the usual
+`active` / `sessions` / `history` for the new chat.
+
+Every request about a chat of another profile carries `profile`, so the gateway routes it to that
+agent, as Desktop's profile switcher does. The chat list and a chat's history are that profile's,
+read through the gateway (`session.list`, `session.transcript`). The device's profile and the
+profile of each open chat are kept in `even_g2_state.json`. Chats of the default profile never
+send `profile`. The glasses' model pick applies to the default profile only; another profile's
+new chats start on that profile's own model.
+
 ## Model choice
 
 Hermes owns model selection; the bridge only relays it. `models.list` sends a bare `/model`

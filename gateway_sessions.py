@@ -16,6 +16,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -53,6 +54,10 @@ APPROVAL_LABELS = {"once": "Allow once", "session": "Allow for this chat",
                    "always": "Always allow", "deny": "Deny"}
 SKIP_CHOICE = "skip"
 BUSY_STATUSES = frozenset({"queued", "started"})
+PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+DEFAULT_NAMES = frozenset({"default", "main"})
+PROFILE_LIST_LIMIT = 200
+PROFILE_HISTORY_ROWS = 60
 
 
 def default_state_path() -> Path:
@@ -120,6 +125,13 @@ class GatewaySessions:
         self._session_by_chat: dict[str, str] = {}
         self._model_pick: dict[str, str] = {}
         self._read_only: set[str] = set()
+        # Hermes profiles (agents): device -> the profile its new chats start in (absent = the
+        # gateway's own/default profile), and session -> the profile it lives in. Every request
+        # about a session of another profile carries ``profile`` (a host-scoped ticket routes it,
+        # as Desktop's profile switcher does).
+        self._device_profile: dict[str, str] = {}
+        self._profile_of: dict[str, str] = {}
+        self._profile_read_only: set[str] = set()
         self._load_state()
 
     # ── lifecycle ────────────────────────────────────────────────────────────────────────────
@@ -143,12 +155,23 @@ class GatewaySessions:
         if isinstance(devices, dict):
             self._session_by_chat = {k: v for k, v in devices.items()
                                      if isinstance(k, str) and isinstance(v, str)}
+        profiles = data.get("profiles") if isinstance(data, dict) else None
+        if isinstance(profiles, dict):
+            for key, target in (("devices", self._device_profile), ("sessions", self._profile_of)):
+                found = profiles.get(key)
+                if isinstance(found, dict):
+                    target.update({k: v for k, v in found.items() if isinstance(k, str)
+                                   and isinstance(v, str) and PROFILE_NAME.fullmatch(v)})
         pick = data.get("model") if isinstance(data, dict) else None
         if isinstance(pick, dict) and all(isinstance(pick.get(k), str) for k in ("model", "provider")):
             self._model_pick = {"model": pick["model"], "provider": pick["provider"]}
 
     def _save_state(self) -> None:
-        data = {"devices": self._session_by_chat}
+        data: dict[str, Any] = {"devices": self._session_by_chat}
+        if self._device_profile or self._profile_of:
+            held = set(self._session_by_chat.values()) | set(self._chats)
+            self._profile_of = {k: v for k, v in self._profile_of.items() if k in held}
+            data["profiles"] = {"devices": self._device_profile, "sessions": self._profile_of}
         if self._model_pick:
             data["model"] = self._model_pick
         try:
@@ -209,6 +232,14 @@ class GatewaySessions:
         await self._send(device, P.error(OFFLINE))
         return False
 
+    async def _rpc(self, method: str, *, profile: str | None = None, **params) -> dict:
+        """One gateway request. A session of another profile (or an explicit ``profile``) is
+        addressed with ``profile`` so the gateway routes it to that agent."""
+        profile = profile or self._profile_of.get(str(params.get("session_id") or ""))
+        if profile:
+            params["profile"] = profile
+        return await self._link.rpc(method, **params)
+
     @staticmethod
     def _int(value: Any, default: int) -> int:
         return value if isinstance(value, int) and not isinstance(value, bool) else default
@@ -252,7 +283,39 @@ class GatewaySessions:
                 item["readonly"] = True
         return items
 
+    async def _profile_items(self, profile: str) -> list[dict]:
+        """The chat list of another profile, read through the gateway (its store is not ours)."""
+        try:
+            result = await self._rpc("session.list", profile=profile, scope="stored", picker=True,
+                                     limit=PROFILE_LIST_LIMIT)
+        except GatewayError as e:
+            log.info("session.list for profile %s refused: %s", profile, e.reason)
+            return []
+        rows = []
+        for row in result.get("sessions") or result.get("rows") or []:
+            if not isinstance(row, dict):
+                continue
+            sid = row.get("id") or row.get("session_id")
+            if not isinstance(sid, str) or not sid:
+                continue
+            rows.append({"id": sid, "title": row.get("title"), "preview": row.get("preview"),
+                         "last_active": row.get("last_active_at") or row.get("started_at"),
+                         "started_at": row.get("started_at"), "source": row.get("source")})
+        items = session_items((), lambda _sid: None, rows)
+        by_id = {r["id"]: r for r in rows}
+        for item in items:
+            self._profile_of[item["id"]] = profile
+            if by_id[item["id"]].get("source") not in LOCAL_SOURCES | {None}:
+                self._profile_read_only.add(item["id"])
+                item["readonly"] = True
+        return items
+
     async def on_sessions_list(self, chat_id: str) -> None:
+        profile = self._device_profile.get(chat_id)
+        if profile:
+            items = await self._profile_items(profile)
+            await self._send(chat_id, P.sessions(items, self._session_by_chat.get(chat_id, ""), None))
+            return
         loop = asyncio.get_running_loop()
         projects = await loop.run_in_executor(None, self._load_projects)
         items = await loop.run_in_executor(None, self._items, projects)
@@ -260,16 +323,37 @@ class GatewaySessions:
             items, self._session_by_chat.get(chat_id, ""),
             PR.project_rows(projects, items) if projects else None))
 
+    async def _profile_history(self, sid: str) -> tuple[list[dict], bool]:
+        try:
+            result = await self._rpc("session.transcript", session_id=sid,
+                                     limit=PROFILE_HISTORY_ROWS, order="latest")
+        except GatewayError as e:
+            log.info("transcript of %s refused: %s", sid, e.reason)
+            return [], False
+        items = []
+        for row in result.get("rows") or []:
+            if not isinstance(row, dict) or row.get("role") not in ("user", "assistant"):
+                continue
+            text = row.get("text")
+            if isinstance(text, str) and text.strip():
+                items.append({"kind": row["role"], "text": text.strip()})
+        return items, True
+
     async def _send_history(self, device: str, sid: str) -> None:
         loop = asyncio.get_running_loop()
         try:
-            items, ok = await loop.run_in_executor(None, self._read_history, sid)
+            if sid in self._profile_of:
+                items, ok = await self._profile_history(sid)
+            else:
+                items, ok = await loop.run_in_executor(None, self._read_history, sid)
         except Exception:
             log.exception("could not read history of %s", sid)
             items, ok = [], False
         await self._send(device, P.history(sid, items, ok=ok))
 
     def _is_read_only(self, sid: str) -> bool:
+        if sid in self._profile_of:
+            return sid in self._profile_read_only
         if sid in self._read_only:
             return True
         try:
@@ -281,7 +365,7 @@ class GatewaySessions:
 
     async def _attach(self, sid: str) -> Chat:
         chat = self._chats.get(sid)
-        snapshot = await self._link.rpc("session.resume", session_id=sid, omit_messages=True)
+        snapshot = await self._rpc("session.resume", session_id=sid, omit_messages=True)
         if chat is None:
             chat = self._chats[sid] = Chat(sid)
         self._adopt(chat, snapshot)
@@ -299,11 +383,13 @@ class GatewaySessions:
         self._chats.pop(chat.session_id, None)
         if chat.subscription_id and self._link.up:
             with contextlib.suppress(GatewayError):
-                await self._link.rpc("session.detach", session_id=chat.session_id,
+                await self._rpc("session.detach", session_id=chat.session_id,
                                      subscription_id=chat.subscription_id)
 
     async def on_sessions_switch(self, chat_id: str, target_id: str) -> None:
         previous = self._session_by_chat.get(chat_id)
+        if self._device_profile.get(chat_id) and target_id not in self._profile_of:
+            self._profile_of[target_id] = self._device_profile[chat_id]
         read_only = await asyncio.get_running_loop().run_in_executor(None, self._is_read_only, target_id)
         if not read_only:
             if not await self._ready(chat_id):
@@ -334,6 +420,7 @@ class GatewaySessions:
     async def on_sessions_new(self, chat_id: str, project: str | None = None) -> None:
         params: dict[str, Any] = {"request_id": uuid.uuid4().hex, "source": SOURCE,
                                   "client": self._client}
+        profile = self._device_profile.get(chat_id)
         if project:
             loop = asyncio.get_running_loop()
             projects = await loop.run_in_executor(None, self._load_projects)
@@ -345,7 +432,7 @@ class GatewaySessions:
             params.update(cwd=folder, cwd_explicit=True, project_id=project)
         if not await self._ready(chat_id):
             return
-        sid = await self._create(params)
+        sid = await self._create(params, profile)
         if sid is None:
             await self._send(chat_id, P.error(NEW_FAILED))
             return
@@ -359,22 +446,86 @@ class GatewaySessions:
         await self.on_sessions_list(chat_id)
         await self._send(chat_id, P.history(sid, []))
 
-    async def _create(self, params: dict) -> str | None:
-        attempts = [{**params, **self._model_pick}] if self._model_pick else []
+    async def _create(self, params: dict, profile: str | None = None) -> str | None:
+        # The glasses' model pick belongs to the default profile; another profile starts on its own.
+        attempts = [{**params, **self._model_pick}] if self._model_pick and not profile else []
         attempts.append(params)
         for attempt in attempts:
             try:
-                snapshot = await self._link.rpc("session.create", **attempt)
+                snapshot = await self._rpc("session.create", profile=profile, **attempt)
             except GatewayError as e:
                 # The glasses' last model may be gone: a chat on the profile default still helps.
                 log.info("session.create refused: %s", e.reason)
                 continue
             sid = snapshot.get("session_id")
             if isinstance(sid, str) and sid:
+                if profile:
+                    self._profile_of[sid] = profile
+                    self._profile_read_only.discard(sid)
                 chat = self._chats[sid] = Chat(sid)
                 self._adopt(chat, snapshot)
                 return sid
         return None
+
+    # ── profiles ─────────────────────────────────────────────────────────────────────────────
+
+    async def _profile_names(self) -> list[str] | None:
+        try:
+            result = await self._rpc("profiles.list", include_sessions=False)
+        except GatewayError as e:
+            log.info("profiles.list refused: %s", e.reason)
+            return None
+        rows = [r for r in result.get("profiles") or [] if isinstance(r, dict)]
+        names = [r["name"] for r in rows if isinstance(r.get("name"), str)
+                 and not r.get("is_default")]
+        return ["default"] + sorted(names)
+
+    async def _say(self, chat_id: str, text: str, mode: str | None, said: str) -> None:
+        """Answer a bridge command as a one-line assistant reply (no model turn)."""
+        if mode in ("queue", "now"):
+            await self._send(chat_id, P.turn_start(said))
+        await self._send(chat_id, P.assistant_delta(text))
+        await self._send(chat_id, P.turn_done())
+
+    async def _profile_command(self, chat_id: str, arg: str, said: str, mode: str | None) -> None:
+        """``/profile`` lists the agents; ``/profile <name>`` starts a new chat in that one."""
+        current = self._device_profile.get(chat_id) or "default"
+        if not await self._ready(chat_id):
+            return
+        names = await self._profile_names()
+        if names is None:
+            await self._say(chat_id, "Couldn't read the profile list.", mode, said)
+            return
+        listing = ", ".join(n + (" (current)" if n == current else "") for n in names)
+        if not arg:
+            await self._say(chat_id, f"Profiles: {listing}. Say /profile and a name to switch.",
+                            mode, said)
+            return
+        wanted = next((n for n in names if n.lower() == arg.lower()), None)
+        if wanted is None and arg.lower() in DEFAULT_NAMES:
+            wanted = "default"
+        if wanted is None or not (wanted == "default" or PROFILE_NAME.fullmatch(wanted)):
+            await self._say(chat_id, f"No profile named {arg[:40]}. Profiles: {listing}.",
+                            mode, said)
+            return
+        before = self._session_by_chat.get(chat_id)
+        if wanted == "default":
+            self._device_profile.pop(chat_id, None)
+        else:
+            self._device_profile[chat_id] = wanted
+        await self.on_sessions_new(chat_id)
+        sid = self._session_by_chat.get(chat_id)
+        if sid == before or (wanted != "default" and self._profile_of.get(sid or "") != wanted):
+            # No new chat started there: keep the device on the profile it was on.
+            if current == "default":
+                self._device_profile.pop(chat_id, None)
+            else:
+                self._device_profile[chat_id] = current
+            self._save_state()
+            await self._say(chat_id, f"Couldn't start a chat in {wanted}.", mode, said)
+            return
+        self._save_state()
+        await self._say(chat_id, f"Now on profile {wanted}. New chat started.", mode, said)
 
     # ── messages, queue and stop ─────────────────────────────────────────────────────────────
 
@@ -389,7 +540,7 @@ class GatewaySessions:
             except GatewayError:
                 pass
         sid = await self._create({"request_id": uuid.uuid4().hex, "source": SOURCE,
-                                  "client": self._client})
+                                  "client": self._client}, self._device_profile.get(chat_id))
         if sid is None:
             return None
         self._session_by_chat[chat_id] = sid
@@ -398,6 +549,10 @@ class GatewaySessions:
         return self._chats[sid]
 
     async def on_text(self, chat_id: str, text: str, mode: str | None = None) -> None:
+        command, _, argument = text.strip().partition(" ")
+        if command.lower() in ("/profile", "/profiles"):
+            await self._profile_command(chat_id, argument.strip(), text, mode)
+            return
         sid = self._session_by_chat.get(chat_id)
         if sid and await asyncio.get_running_loop().run_in_executor(None, self._is_read_only, sid):
             await self._send(chat_id, P.error(READ_ONLY))
@@ -431,7 +586,7 @@ class GatewaySessions:
         """``start``: ``announce`` tells the app the message runs now (turn.start); ``shown`` means
         the app already put it in the thread (a plain send); ``queued`` waits in the app's queue
         and is announced when it starts."""
-        receipt = await self._link.rpc(
+        receipt = await self._rpc(
             "prompt.submit", session_id=chat.session_id, submission_id=uuid.uuid4().hex,
             text=text, api_text=GLASSES_NOTE + text)
         aid = str(receipt.get("admission_id") or "")
@@ -455,7 +610,7 @@ class GatewaySessions:
         after the tool), the same thing Desktop does when you type while Hermes answers."""
         if chat.running:
             try:
-                result = await self._link.rpc("session.redirect", session_id=chat.session_id,
+                result = await self._rpc("session.redirect", session_id=chat.session_id,
                                               text=text, execution_generation=chat.generation)
             except GatewayError as e:
                 result = {"status": "rejected", "reason": e.reason}
@@ -474,7 +629,7 @@ class GatewaySessions:
         waiting = [(aid, chat.own[aid]) for aid in self._own_waiting(chat) if aid not in chat.announced]
         for aid, _ in waiting:
             with contextlib.suppress(GatewayError):
-                await self._link.rpc("prompt.cancel", session_id=chat.session_id, admission_id=aid)
+                await self._rpc("prompt.cancel", session_id=chat.session_id, admission_id=aid)
             chat.own.pop(aid, None)
             chat.mine.discard(aid)
         await self._submit(device, chat, text, start="queued")
@@ -482,19 +637,19 @@ class GatewaySessions:
             await self._submit(device, chat, queued_text, start="queued")
         if chat.running:
             with contextlib.suppress(GatewayError):
-                await self._link.rpc("session.interrupt", session_id=chat.session_id,
+                await self._rpc("session.interrupt", session_id=chat.session_id,
                                      execution_generation=chat.generation)
 
     async def _send_legacy_busy(self, device: str, chat: Chat, text: str) -> None:
         """An app without the queue: the chat's busy setting decides, as on Desktop."""
         mode = "interrupt"
         with contextlib.suppress(GatewayError):
-            mode = str((await self._link.rpc("config.get", session_id=chat.session_id,
+            mode = str((await self._rpc("config.get", session_id=chat.session_id,
                                               key="busy")).get("value") or mode)
         if mode in ("steer", "interrupt") and chat.running:
             verb = "session.steer" if mode == "steer" else "session.redirect"
             try:
-                result = await self._link.rpc(verb, session_id=chat.session_id, text=text,
+                result = await self._rpc(verb, session_id=chat.session_id, text=text,
                                               execution_generation=chat.generation)
             except GatewayError:
                 result = {}
@@ -513,7 +668,7 @@ class GatewaySessions:
     async def _cancel_own_queued(self, chat: Chat) -> None:
         for aid in [a for a in self._own_waiting(chat) if a not in chat.announced]:
             with contextlib.suppress(GatewayError):
-                await self._link.rpc("prompt.cancel", session_id=chat.session_id, admission_id=aid)
+                await self._rpc("prompt.cancel", session_id=chat.session_id, admission_id=aid)
             chat.own.pop(aid, None)
             chat.mine.discard(aid)
 
@@ -527,7 +682,7 @@ class GatewaySessions:
         if chat.running:
             with contextlib.suppress(GatewayError):
                 # A person's Stop: the turn stops and nothing queued rolls on by itself.
-                await self._link.rpc("session.interrupt", session_id=chat.session_id,
+                await self._rpc("session.interrupt", session_id=chat.session_id,
                                      execution_generation=chat.generation, hold_queue=True)
 
     # ── prompts ──────────────────────────────────────────────────────────────────────────────
@@ -579,7 +734,7 @@ class GatewaySessions:
         method, key = (("approval.respond", "choice") if meta["kind"] == "approval"
                        else ("clarify.respond", "answer"))
         try:
-            result = await self._link.rpc(method, session_id=chat.session_id,
+            result = await self._rpc(method, session_id=chat.session_id,
                                           execution_generation=meta["generation"],
                                           prompt_id=pid, **{key: answer})
         except GatewayError as e:
@@ -640,7 +795,7 @@ class GatewaySessions:
         sid = self._session_by_chat.get(chat_id)
         params = {"session_id": sid} if sid and sid in self._chats else {}
         try:
-            payload = await self._link.rpc("model.options", timeout=60, **params)
+            payload = await self._rpc("model.options", timeout=60, **params)
         except GatewayError as e:
             await self._send(chat_id, P.models("", "", [], note=f"no model list ({e.reason})"))
             return
@@ -669,7 +824,7 @@ class GatewaySessions:
         result: dict = {}
         for _ in range(2):
             try:
-                result = await self._link.rpc(
+                result = await self._rpc(
                     "session.mutate", session_id=chat.session_id, request_id=uuid.uuid4().hex,
                     expected_revision=chat.revision, expected_generation=chat.generation,
                     operation="model", payload={"model": model, "provider": provider})

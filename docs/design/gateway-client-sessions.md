@@ -348,7 +348,7 @@ compatibility rule requires. This design doc doesn't change them.
 | Home channel / cron | `EVEN_G2_HOME_CHANNEL` and cron `deliver: even_g2` keep working because the platform stays registered (§4). Only `adapter.send` reaches the glasses, as a notification and not as a chat turn. |
 | Toolsets | Glasses chats run Desktop's (`gui`) toolsets, not `platform_toolsets.even_g2`. |
 | Turn origin header | The "Gateway message origin" header no longer appears in new rows. |
-| Security | The bridge holds an interactive grant (`runtime_bootstrap.py:10`): create, submit, control and approve on every session of the profiles it may select. `tickets --serve` tickets are scope `host` (every profile the gateway serves). Today a stolen bridge token can already switch into any chat and approve there, so the blast radius doesn't really grow. Mitigation: never send `profile` (default profile only), act only on sessions a device opened, and keep the bridge token as the trust boundary. |
+| Security | The bridge holds an interactive grant (`runtime_bootstrap.py:10`): create, submit, control and approve on every session of the profiles it may select. `tickets --serve` tickets are scope `host` (every profile the gateway serves). Today a stolen bridge token can already switch into any chat and approve there, so the blast radius doesn't really grow. Decision (owner): the glasses are an extension of Desktop, so they may use any profile Desktop can: `/profile <name>` (see docs/protocol.md) routes a device's chats to that profile with the `profile` request key. The bridge still acts only on sessions a device opened, and the bridge token stays the trust boundary. |
 
 ## 8. Implementation plan
 
