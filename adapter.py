@@ -221,6 +221,7 @@ class EvenG2Adapter(BasePlatformAdapter):
         """An exec approval as a glasses card. An app that can't draw one gets Hermes's
         plain-text prompt instead (the runner falls back on a failed send)."""
         chat_id = prompt.chat_id
+        await self._push_attention(chat_id, "approval")
         if not self._renders_prompts(chat_id) or not prompt.request_id:
             return SendResult(success=False, error="the glasses app can't show approval cards")
         offered = [choice for _label, choice, _style in prompt.actions]
@@ -232,7 +233,13 @@ class EvenG2Adapter(BasePlatformAdapter):
         await self._show_prompt(chat_id, payload, session_key=prompt.session_key, extra={})
         return SendResult(success=True, message_id=prompt.request_id)
 
+    async def _push_attention(self, chat_id: str, kind: str) -> None:
+        """Hermes is waiting on the wearer and the glasses are not connected: tell the phone."""
+        if self._ntfy.enabled and not self._registry.is_connected(chat_id):
+            await self._ntfy.notify(kind)
+
     async def send_clarify(self, chat_id, question, choices, clarify_id, session_key, metadata=None):
+        await self._push_attention(chat_id, "question")
         if not self._renders_prompts(chat_id):
             return await super().send_clarify(chat_id, question, choices, clarify_id, session_key, metadata)
         multi = False
@@ -851,7 +858,7 @@ class EvenG2Adapter(BasePlatformAdapter):
             reply = self._last_reply.pop(chat_id, "")
             if reply and not self._registry.is_connected(chat_id):
                 # The glasses are not connected: tell the phone the reply is ready.
-                await self._ntfy.notify(reply)
+                await self._ntfy.notify("reply", reply)
             await self.on_sessions_list(chat_id)
             await self._registry.send_frame(chat_id, P.turn_done())
         finally:

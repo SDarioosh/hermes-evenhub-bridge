@@ -543,8 +543,8 @@ async def test_profile_picker_frames(rig):
 async def test_reply_while_connected_sends_no_push(rig):
     pushed = []
 
-    async def notify(text):
-        pushed.append(text)
+    async def notify(kind, text=""):
+        pushed.append((kind, text))
 
     rig.s._notify = notify
     await new_chat(rig)
@@ -557,8 +557,8 @@ async def test_reply_while_connected_sends_no_push(rig):
 async def test_reply_finishing_after_disconnect_is_pushed_once(rig):
     pushed = []
 
-    async def notify(text):
-        pushed.append(text)
+    async def notify(kind, text=""):
+        pushed.append((kind, text))
 
     rig.s._notify = notify
     await new_chat(rig)
@@ -568,20 +568,41 @@ async def test_reply_finishing_after_disconnect_is_pushed_once(rig):
     rig.registry.unregister("g2")  # the glasses app closed mid-turn
     await rig.until(lambda: pushed)
     await asyncio.sleep(0.2)
-    assert pushed == ["[claude-sonnet-4-5] You said: status?"]
+    assert pushed == [("reply", "[claude-sonnet-4-5] You said: status?")]
 
 
 async def test_interrupted_reply_is_not_pushed(rig):
     pushed = []
 
-    async def notify(text):
-        pushed.append(text)
+    async def notify(kind, text=""):
+        pushed.append((kind, text))
 
     rig.s._notify = notify
-    rig.s._push("sid", {"text": "half an answer", "outcome": "interrupted"})
-    rig.s._push("sid", {"text": "   "})
+    rig.s._push("sid", "reply", {"text": "half an answer", "outcome": "interrupted"})
+    rig.s._push("sid", "reply", {"text": "   "})
     await asyncio.sleep(0.05)
     assert pushed == []
-    rig.s._push("sid", {"text": "done"})
+    rig.s._push("sid", "reply", {"text": "done"})
     await rig.until(lambda: pushed)
-    assert pushed == ["done"]
+    assert pushed == [("reply", "done")]
+
+
+async def test_prompt_while_disconnected_is_pushed_as_needs_attention(rig):
+    pushed = []
+
+    async def notify(kind, text=""):
+        pushed.append(kind)
+
+    rig.s._notify = notify
+    sid = await new_chat(rig)
+    base = {"session_id": sid, "admission_id": "a1"}
+    prompt = {"prompt_id": "p1", "kind": "approval", "command": "ls", "choices": []}
+    await rig.s._on_event({**base, "type": "approval.request", "payload": prompt})
+    await asyncio.sleep(0.05)
+    assert pushed == []                      # glasses connected: the card is enough
+    rig.registry.unregister("g2")
+    await rig.s._on_event({**base, "type": "approval.request", "payload": {**prompt, "prompt_id": "p2"}})
+    await rig.s._on_event({**base, "type": "clarify.request",
+                           "payload": {"prompt_id": "p3", "kind": "clarify", "question": "Which?"}})
+    await rig.until(lambda: len(pushed) == 2)
+    assert pushed == ["approval", "question"]

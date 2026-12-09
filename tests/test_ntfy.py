@@ -8,7 +8,8 @@ import pytest
 
 from hermes_evenhub_bridge.config import BridgeConfig
 from hermes_evenhub_bridge.ntfy import (
-    NtfyConfig, NtfyPusher, build_message, parse_priority, parse_topic, parse_url, preview)
+    NtfyConfig, NtfyPusher, build_message, parse_priority, parse_style, parse_topic, parse_url,
+    preview)
 
 
 def test_disabled_without_url_and_topic(monkeypatch):
@@ -32,6 +33,7 @@ def test_parsers_reject_bad_values():
     assert parse_url("http://127.0.0.1:8091/") == "http://127.0.0.1:8091"
     assert parse_topic("even hub") == "" and parse_topic("a/b") == "" and parse_topic("evenhub") == "evenhub"
     assert parse_priority("HIGH") == "high" and parse_priority("urgent!") == "default"
+    assert parse_style("Preview") == "preview" and parse_style("") == "short" and parse_style("x") == "short"
 
 
 def test_preview_is_the_first_real_line_plain_and_short():
@@ -46,6 +48,38 @@ def test_message_maps_priority_and_topic():
     msg = build_message(NtfyConfig(url="http://x", topic="evenhub", priority="high"), "hi")
     assert msg == {"topic": "evenhub", "title": "Hermes", "message": "hi", "priority": 4,
                    "tags": ["eyeglasses"]}
+
+
+def test_attention_pushes_are_at_least_high_priority():
+    low = NtfyConfig(url="http://x", topic="t", priority="low")
+    msg = build_message(low, "Needs your approval", "approval")
+    assert msg["priority"] == 4 and msg["title"] == "Hermes needs you" and msg["tags"] == ["raised_hand"]
+    assert build_message(NtfyConfig(url="http://x", topic="t", priority="max"), "x", "question")["priority"] == 5
+    assert build_message(low, "x")["priority"] == 2
+
+
+async def _sent(cfg, *calls):
+    got = []
+    pusher = NtfyPusher(cfg, post=lambda c, m: got.append(m))
+    for call in calls:
+        await pusher.notify(*call)
+    return got
+
+
+@pytest.mark.asyncio
+async def test_short_style_says_nothing_from_the_reply():
+    cfg = NtfyConfig(url="http://x", topic="t")
+    got = await _sent(cfg, ("reply", "Secret plan: do X"), ("approval",), ("question", "ignored"))
+    assert [m["message"] for m in got] == ["Reply ready", "Needs your approval", "Has a question for you"]
+    assert "Secret" not in json.dumps(got)
+    assert await _sent(cfg, ("reply", "   ")) == []
+
+
+@pytest.mark.asyncio
+async def test_preview_style_shows_the_reply_but_attention_stays_fixed():
+    cfg = NtfyConfig(url="http://x", topic="t", style="preview")
+    got = await _sent(cfg, ("reply", "**Done.** Built it.\nmore"), ("approval", "rm -rf /"))
+    assert [m["message"] for m in got] == ["Done. Built it.", "Needs your approval"]
 
 
 class _Capture(BaseHTTPRequestHandler):
@@ -75,8 +109,8 @@ def server():
 
 @pytest.mark.asyncio
 async def test_posts_json_with_bearer_token(server):
-    pusher = NtfyPusher(NtfyConfig(url=server, topic="evenhub", token="tk_abc"))
-    assert await pusher.notify("Café ready \u2713\nmore")
+    pusher = NtfyPusher(NtfyConfig(url=server, topic="evenhub", token="tk_abc", style="preview"))
+    assert await pusher.notify("reply", "Café ready \u2713\nmore")
     path, auth, ctype, body = _Capture.seen[0]
     assert path == "/" and auth == "Bearer tk_abc" and ctype == "application/json"
     assert body["topic"] == "evenhub" and body["message"] == "Café ready \u2713"
@@ -84,14 +118,14 @@ async def test_posts_json_with_bearer_token(server):
 
 @pytest.mark.asyncio
 async def test_no_token_means_no_auth_header(server):
-    assert await NtfyPusher(NtfyConfig(url=server, topic="t")).notify("hi")
+    assert await NtfyPusher(NtfyConfig(url=server, topic="t")).notify("reply", "hi")
     assert _Capture.seen[0][1] is None
 
 
 @pytest.mark.asyncio
 async def test_disabled_or_empty_sends_nothing(server):
-    assert not await NtfyPusher(NtfyConfig()).notify("hi")
-    assert not await NtfyPusher(NtfyConfig(url=server, topic="t")).notify("   ")
+    assert not await NtfyPusher(NtfyConfig()).notify("reply", "hi")
+    assert not await NtfyPusher(NtfyConfig(url=server, topic="t")).notify("reply", "   ")
     assert _Capture.seen == []
 
 
@@ -100,17 +134,17 @@ async def test_failure_never_raises_logs_once_and_hides_token(server, caplog):
     _Capture.status = 403
     pusher = NtfyPusher(NtfyConfig(url=server, topic="t", token="tk_secret"))
     with caplog.at_level(logging.WARNING, logger="hermes-evenhub-bridge"):
-        assert not await pusher.notify("one")
-        assert not await pusher.notify("two")
+        assert not await pusher.notify("reply", "one")
+        assert not await pusher.notify("reply", "two")
     assert len(caplog.records) == 1 and "tk_secret" not in caplog.text
     _Capture.status = 200
-    assert await pusher.notify("three")
+    assert await pusher.notify("reply", "three")
     _Capture.status = 500
     with caplog.at_level(logging.WARNING, logger="hermes-evenhub-bridge"):
-        await pusher.notify("four")
+        await pusher.notify("reply", "four")
     assert len(caplog.records) == 2  # a new outage logs again
 
 
 @pytest.mark.asyncio
 async def test_unreachable_server_is_not_an_error():
-    assert not await NtfyPusher(NtfyConfig(url="http://127.0.0.1:1", topic="t")).notify("hi")
+    assert not await NtfyPusher(NtfyConfig(url="http://127.0.0.1:1", topic="t")).notify("reply", "hi")
