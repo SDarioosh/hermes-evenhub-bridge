@@ -284,7 +284,7 @@ async def test_tickets_never_logged(rig, caplog):
 
 
 async def test_hello_caps(rig):
-    assert rig.s.caps_extra == {"gateway": True, "live": True}
+    assert rig.s.caps_extra == {"gateway": True, "live": True, "profiles": True}
 
 
 @pytest.mark.gateway
@@ -349,3 +349,154 @@ def test_final_reply_is_shown_once():
     assert remainder(chat, "a", {"text": "Not streamed"}) == "Not streamed"
     chat.streamed["a"] = "partial"
     assert remainder(chat, "a", {"text": "other", "outcome": "interrupted"}) == ""
+
+
+# ── profiles: the glasses reach any agent Desktop can ──────────────────────────────────────────
+
+def said(rig, device="g2"):
+    return "".join(f["text"] for f in rig.frames(device, "assistant.delta"))
+
+
+async def test_profile_command_lists_the_agents(rig):
+    await rig.s.on_text("g2", "/profile")
+    assert said(rig) == "Profiles: default (current), coding. Say /profile and a name to switch."
+    assert rig.frames(t="turn.done") and not rig.calls("prompt.submit")
+
+
+async def test_profile_switch_starts_a_chat_in_that_agent(rig):
+    await rig.s.on_text("g2", "/profile Coding", mode="queue")
+    create = rig.calls("session.create")[-1]
+    assert create["profile"] == "coding"
+    sid = rig.frames(t="active")[-1]["id"]
+    assert rig.gw.sessions[sid].profile == "coding"
+    assert said(rig) == "Now on profile coding. New chat started."
+    assert rig.frames(t="turn.start")[0]["text"] == "/profile Coding"
+    assert json.loads(rig.s._state_path.read_text())["profiles"] == {
+        "devices": {"g2": "coding"}, "sessions": {sid: "coding"}}
+    # The chat list is that agent's, read through the gateway.
+    await rig.s.on_sessions_list("g2")
+    ids = {i["id"] for i in rig.frames(t="sessions")[-1]["items"]}
+    assert "c1" in ids and "s1" not in ids
+    assert rig.calls("session.list")[-1]["profile"] == "coding"
+
+
+async def test_turns_in_another_profile_carry_the_profile(rig):
+    await rig.s.on_text("g2", "/profile coding")
+    sid = rig.frames(t="active")[-1]["id"]
+    rig.clear()
+    await rig.s.on_text("g2", "rename it", mode="queue")
+    await rig.until(lambda: rig.frames(t="turn.done"))
+    assert rig.calls("prompt.submit")[-1]["profile"] == "coding"
+    assert "You said: rename it" in said(rig)
+    await rig.s.on_stop("g2")
+    assert all(p.get("profile") == "coding" for m, p in rig.gw.calls
+               if m in ("prompt.submit",) and p.get("session_id") == sid)
+
+
+async def test_switching_into_and_reading_another_profiles_chat(rig):
+    await rig.s.on_text("g2", "/profile coding")
+    rig.clear()
+    await rig.s.on_sessions_switch("g2", "c1")
+    assert rig.frames(t="active")[-1]["id"] == "c1"
+    history = rig.frames(t="history")[-1]
+    assert history["ok"] and [i["text"] for i in history["items"]] == [
+        "Rename parse() to parse_text().", "Done, 4 call sites updated."]
+    assert rig.calls("session.resume")[-1]["profile"] == "coding"
+    await rig.s.on_text("g2", "thanks")
+    await rig.until(lambda: rig.frames(t="turn.done"))
+    assert rig.calls("prompt.submit")[-1]["profile"] == "coding"
+
+
+async def test_default_chats_never_send_a_profile(rig):
+    await rig.s.on_text("g2", "/profile coding")
+    await rig.s.on_text("g2", "/profile default")
+    sid = rig.frames(t="active")[-1]["id"]
+    assert rig.gw.sessions[sid].profile is None
+    await rig.s.on_text("g2", "hello")
+    await rig.until(lambda: rig.frames(t="turn.done"))
+    assert "profile" not in rig.calls("session.create")[-1]
+    assert "profile" not in rig.calls("prompt.submit")[-1]
+    assert "profiles" not in json.loads(rig.s._state_path.read_text()) or \
+        json.loads(rig.s._state_path.read_text())["profiles"]["devices"] == {}
+
+
+async def test_unknown_profile_changes_nothing(rig):
+    sid = await new_chat(rig)
+    rig.clear()
+    await rig.s.on_text("g2", "/profile nope")
+    assert said(rig).startswith("No profile named nope.")
+    assert rig.s._session_by_chat["g2"] == sid and not rig.s._device_profile
+
+
+async def test_profile_state_survives_a_restart(rig, tmp_path):
+    await rig.s.on_text("g2", "/profile coding")
+    sid = rig.frames(t="active")[-1]["id"]
+    again = GatewaySessions(
+        rig.registry, list_rows=rig.gw.list_rows, read_history=rig.gw.history,
+        load_projects=lambda: [], state_path=rig.s._state_path,
+        hermes_bin=fake_gateway.tickets_bin(rig.gw, str(tmp_path)), version="test")
+    assert again._device_profile == {"g2": "coding"} and again._profile_of == {sid: "coding"}
+
+
+@pytest.mark.gateway
+async def test_profile_requests_match_the_gateway_contracts(rig):
+    """The ``profile`` key rides on exactly the methods whose contracts take it."""
+    import tui_gateway.contracts  # noqa: F401  (registers every contract)
+    # gateway/session_controls.py `_PROFILE_IMPLICIT`: verbs whose closed param sets never carried
+    # a `profile` key; the gateway routes on it, then strips it before validating.
+    PROFILE_IMPLICIT = {"session.create", "session.list", "session.info", "session.resume",
+                        "session.detach", "prompt.submit", "prompt.receipt", "prompt.cancel",
+                        "session.interrupt", "session.mutate", "approval.respond",
+                        "clarify.respond"}
+    from tui_gateway.contracts.registry import CANONICAL_METHODS, METHODS, canonical_param_problems
+
+    await rig.s.on_text("g2", "/profile coding")
+    await rig.s.on_sessions_list("g2")
+    await rig.s.on_sessions_switch("g2", "c1")
+    rig.gw.reply_seconds = 1.0
+    await rig.s.on_text("g2", "q", mode="queue")
+    await rig.s.on_text("g2", "now", mode="now")
+    await rig.s.on_stop("g2")
+    await rig.s.on_models_list("g2")
+    seen = set()
+    for method, params in rig.gw.calls:
+        if method.startswith("fake.") or method == "gateway.ping" or "profile" not in params:
+            continue
+        contract = CANONICAL_METHODS.get(method) or METHODS.get(method)
+        assert contract is not None, method
+        if method in PROFILE_IMPLICIT:
+            # The gateway routes on ``profile`` and strips it before these strict verbs validate.
+            params = {k: v for k, v in params.items() if k != "profile"}
+        assert canonical_param_problems(contract, params) == [], (method, params)
+        seen.add(method)
+    assert {"session.create", "session.list", "session.resume", "prompt.submit",
+            "session.interrupt", "session.transcript"} <= seen
+
+
+def test_profile_command_phrasings():
+    from hermes_evenhub_bridge.gateway_sessions import parse_profile_command as parse
+    assert parse("/profile") == "" and parse("Profiles.") == ""
+    assert parse("/profile coding") == "coding" and parse("  /Profile  Coding ") == "Coding"
+    assert parse("use profile coding") == "coding" and parse("Switch to profile coding.") == "coding"
+    assert parse("switch to coding profile") == "coding" and parse("go to default profile") == "default"
+    for other in ("what is my profile picture", "profile the parser", "update the profile page",
+                  "switch to the profile page", "/model", "", "x" * 200):
+        assert parse(other) is None, other
+
+
+async def test_profile_picker_frames(rig):
+    await rig.s.on_profiles_list("g2")
+    assert rig.frames(t="profiles")[-1] == {"t": "profiles", "current": "default", "items": [
+        {"name": "default", "current": True}, {"name": "coding", "current": False}]}
+    rig.clear()
+    await rig.s.on_profile_set("g2", "coding")
+    types = [f["t"] for f in rig.frames()]
+    assert types[-1] == "profile" and "active" in types and "history" in types
+    assert rig.frames(t="profile")[-1] == {
+        "t": "profile", "ok": True, "text": "Now on profile coding. New chat started.",
+        "current": "coding"}
+    await rig.s.on_profiles_list("g2")
+    assert rig.frames(t="profiles")[-1]["current"] == "coding"
+    await rig.s.on_profile_set("g2", "nope")
+    assert rig.frames(t="profile")[-1]["ok"] is False
+    assert rig.frames(t="profile")[-1]["current"] == "coding"

@@ -20,6 +20,8 @@ audio stream). Every frame has a `t` (type) field.
 | `audio.start` / `audio.stop` | — | Bracket a PCM stream; raw binary frames in between are the audio. |
 | `models.list` | — | Ask for the model choices (runs Hermes's `/model`; answered by `models`). |
 | `model.set` | `provider`, `model` | Switch this device's chat route to a model (`/model <model> --provider <provider> --session`; answered by `model`). |
+| `profiles.list` | — | Ask for the Hermes profiles (`caps.profiles`; answered by `profiles`). |
+| `profile.set` | `name` | Start a new chat in that profile and keep new chats there (`caps.profiles`). Answered by `active` + `sessions` + `history` of the new chat, then `profile`. |
 | `prompt.reply` | `id`, `choice` or `text` | Answer a `prompt` (`caps.prompts`): exactly one of `choice` (a row id the card offered, or `skip` for a question) or `text` (a spoken answer to a question; an approval only takes a `choice`). Answered by `prompt.done`, plus `error` when the prompt had already ended. |
 
 ## Bridge → client
@@ -39,9 +41,27 @@ audio stream). Every frame has a `t` (type) field.
 | `models` | `current {model, provider}`, `providers [{slug, name, current, models, total}]`, `note?` | Model choices from Hermes's `/model` picker, current provider first, at most 19 providers and 100 models each (the current model is always kept; the app pages through long model lists). `providers` is empty and `note` holds Hermes's text when no picker list was available. |
 | `model` | `ok`, `text` | Result of `model.set`: Hermes's confirmation or refusal text. `ok=false` only for a request the bridge refused before running it. |
 | `ping` | — | Sent every 20 s (`EVENHUB_HEARTBEAT_SECONDS`) so the app's 45 s idle watchdog never drops a healthy socket. Clients ignore it. |
+| `profiles` | `current`, `items [{name, current}]` | The profiles the gateway serves (`default` first) and the device's current one (`caps.profiles: true` in `hello.ok`). `items` is empty when the list could not be read. |
+| `profile` | `ok`, `text`, `current` | Result of `profile.set`: `ok=false` with the reason when no chat could be started there (the device stays on `current`). |
 | `prompt` | `id`, `kind`, `title`, `text`, `choices [{id, label}]`, `other?`, `skip?` | Hermes is waiting on the wearer (`caps.prompts`, sent only to an app whose `hello` had `caps.prompts`). `kind: "approval"`: a command needs an OK; `text` is the whole command (then `Why: …`), `choices` are the tiers Hermes offers among `once` / `session` / `always` / `deny`. `kind: "clarify"`: `title` is the question, `choices` its options (ids `"1"`…), `other` means a spoken answer is taken, `skip` that `skip` is accepted. |
 | `prompt.done` | `id` | The prompt was answered, withdrawn or timed out, or its turn ended: take it off the screen. |
 | `error` | `msg` | A recoverable error; the connection stays open. A failed transcription is reported as an `error`, not an empty `transcript`. |
+
+## Profiles (gateway mode)
+
+The glasses app offers the same choice from its menu (`profiles.list` / `profile.set`). With `caps.gateway`, a `text` frame whose text is `/profile` or `/profile <name>` is a bridge
+command, not a message to the model. `/profile` lists the Hermes profiles (agents) and marks the
+device's current one; `/profile <name>` (any profile the gateway serves, or `default`) starts a new
+chat in that profile and keeps new chats there until it is changed. The answer is an ordinary
+`assistant.delta` + `turn.done` (and `turn.start` first when `mode` was set), followed by the usual
+`active` / `sessions` / `history` for the new chat.
+
+Every request about a chat of another profile carries `profile`, so the gateway routes it to that
+agent, as Desktop's profile switcher does. The chat list and a chat's history are that profile's,
+read through the gateway (`session.list`, `session.transcript`). The device's profile and the
+profile of each open chat are kept in `even_g2_state.json`. Chats of the default profile never
+send `profile`. The glasses' model pick applies to the default profile only; another profile's
+new chats start on that profile's own model.
 
 ## Model choice
 

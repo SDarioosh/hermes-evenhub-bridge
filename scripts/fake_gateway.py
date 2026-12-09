@@ -81,6 +81,7 @@ class FakeSession:
         self.hold = False
         self.model = ("claude-sonnet-4-5", "anthropic")
         self.seq = 0
+        self.profile: str | None = None  # the agent that owns it (None: the gateway's own)
 
 
 class Conn:
@@ -125,6 +126,10 @@ class FakeGateway:
         self.add(FakeSession("g2old", "Old glasses chat", source="even_g2", age=86_000, messages=[
             {"role": "user", "content": "What's the weather?"},
             {"role": "assistant", "content": "Sunny, 21 degrees."}]))
+        c1 = self.add(FakeSession("c1", "Refactor the parser", age=300, messages=[
+            {"role": "user", "content": "Rename parse() to parse_text()."},
+            {"role": "assistant", "content": "Done, 4 call sites updated."}]))
+        c1.profile = "coding"
         for i in range(int(os.environ.get("FAKE_SESSIONS", "0"))):
             self.add(FakeSession(f"old{i}", f"Older chat {i + 1}", age=86_400 * (i + 2)))
 
@@ -136,7 +141,7 @@ class FakeGateway:
     def list_rows(self) -> list[dict]:
         return [{"id": s.sid, "title": s.title, "source": s.source, "last_active": s.last_active,
                  "started_at": s.last_active, "cwd": s.cwd, "project_id": s.project_id}
-                for s in self.sessions.values()]
+                for s in self.sessions.values() if s.profile is None]
 
     def history(self, sid: str) -> tuple[list[dict], bool]:
         s = self.sessions.get(sid)
@@ -200,6 +205,10 @@ class FakeGateway:
         s = self.sessions.get(params.get("session_id"))
         if s is None:
             raise Refusal("not_found")
+        if s.profile != params.get("profile"):
+            # A host-scoped socket routes by ``profile``; a session addressed without it (or with
+            # another) is not found in that agent.
+            raise Refusal("profile_mismatch")
         return s
 
     def snapshot(self, s: FakeSession, sub: str) -> dict:
@@ -225,11 +234,26 @@ class FakeGateway:
             n = next(self._n)
             s = self.add(FakeSession(f"new{n}", "", source="gui", cwd=p.get("cwd") or "/root",
                                      project_id=p.get("project_id")))
+            s.profile = p.get("profile")
             if p.get("model"):
                 s.model = (p["model"], p.get("provider", ""))
             sub = f"sub{next(self._n)}"
             s.subscribers[sub] = conn
             return self.snapshot(s, sub)
+        if method == "profiles.list":
+            return {"profiles": [{"name": "default", "path": "/fake", "is_default": True},
+                                 {"name": "coding", "path": "/fake/profiles/coding"}]}
+        if method == "session.list":
+            rows = [{"session_id": s.sid, "id": s.sid, "title": s.title, "source": s.source,
+                     "started_at": s.last_active, "last_active_at": s.last_active,
+                     "message_count": len(s.messages), "running": False}
+                    for s in self.sessions.values() if s.profile == p.get("profile")]
+            return {"sessions": rows, "scope": p.get("scope", "stored"), "next_cursor": None}
+        if method == "session.transcript":
+            s = self._session(p)
+            return {"session_id": s.sid, "next_cursor": None, "reset": False,
+                    "rows": [{"row_kind": "message", "role": m["role"], "text": m["content"]}
+                             for m in s.messages]}
         if method == "session.resume":
             s = self._session(p)
             if s.source not in ("gui", "cli", "tui", "local"):

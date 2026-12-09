@@ -11,6 +11,8 @@ CLIENT_TYPES = {
     "audio.stop",
     "models.list",
     "model.set",
+    "profiles.list",
+    "profile.set",
     "prompt.reply",
 }
 
@@ -78,6 +80,16 @@ def models(current_model, current_provider, providers, note=""):
 
 def model_result(ok, text):
     return json.dumps({"t": "model", "ok": ok, "text": text})
+
+
+def profiles(current, names):
+    """The Hermes profiles the glasses can use (caps.profiles); ``current`` is the device's."""
+    return json.dumps({"t": "profiles", "current": current,
+                       "items": [{"name": n, "current": n == current} for n in names]})
+
+
+def profile_result(ok, text, current=""):
+    return json.dumps({"t": "profile", "ok": ok, "text": text, "current": current})
 
 
 def sessions(items, active, projects=None):

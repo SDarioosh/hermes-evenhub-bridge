@@ -50,8 +50,9 @@ Deploy accordingly:
   loopback `/api/ws` with one single-use, 30-second ticket per connection. Tickets are never
   logged, stored or put in an error; the gateway socket gets its own logger that never logs
   handshake headers. That connection holds an interactive grant (create, submit, approve on the
-  profile's chats): the glasses token is the trust boundary for it, as it already is for the
-  chats the glasses can open.
+  profile's chats, and of any other profile the gateway serves, which the wearer picks with
+  `/profile`, as Desktop's profile switcher does): the glasses token is the trust boundary for
+  it, as it already is for the chats the glasses can open.
 
 ## Trust assumptions
 
