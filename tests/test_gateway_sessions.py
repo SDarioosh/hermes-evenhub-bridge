@@ -284,7 +284,7 @@ async def test_tickets_never_logged(rig, caplog):
 
 
 async def test_hello_caps(rig):
-    assert rig.s.caps_extra == {"gateway": True, "live": True}
+    assert rig.s.caps_extra == {"gateway": True, "live": True, "profiles": True}
 
 
 @pytest.mark.gateway
@@ -482,3 +482,21 @@ def test_profile_command_phrasings():
     for other in ("what is my profile picture", "profile the parser", "update the profile page",
                   "switch to the profile page", "/model", "", "x" * 200):
         assert parse(other) is None, other
+
+
+async def test_profile_picker_frames(rig):
+    await rig.s.on_profiles_list("g2")
+    assert rig.frames(t="profiles")[-1] == {"t": "profiles", "current": "default", "items": [
+        {"name": "default", "current": True}, {"name": "coding", "current": False}]}
+    rig.clear()
+    await rig.s.on_profile_set("g2", "coding")
+    types = [f["t"] for f in rig.frames()]
+    assert types[-1] == "profile" and "active" in types and "history" in types
+    assert rig.frames(t="profile")[-1] == {
+        "t": "profile", "ok": True, "text": "Now on profile coding. New chat started.",
+        "current": "coding"}
+    await rig.s.on_profiles_list("g2")
+    assert rig.frames(t="profiles")[-1]["current"] == "coding"
+    await rig.s.on_profile_set("g2", "nope")
+    assert rig.frames(t="profile")[-1]["ok"] is False
+    assert rig.frames(t="profile")[-1]["current"] == "coding"

@@ -177,6 +177,18 @@ class BridgeServer:
                 await ws.send(P.error("bad message"))
             else:
                 await self._adapter.on_model_set(chat_id, provider, model)
+        elif t == "profiles.list":
+            handler = getattr(self._adapter, "on_profiles_list", None)
+            if handler is None:
+                await ws.send(P.error("bad message"))
+            else:
+                await handler(chat_id)
+        elif t == "profile.set":
+            handler, name = getattr(self._adapter, "on_profile_set", None), msg.get("name")
+            if handler is None or not isinstance(name, str) or not name:
+                await ws.send(P.error("bad message"))
+            else:
+                await handler(chat_id, name)
         elif t == "prompt.reply":
             pid, choice, text = msg.get("id"), msg.get("choice"), msg.get("text")
             if (not isinstance(pid, str) or not pid

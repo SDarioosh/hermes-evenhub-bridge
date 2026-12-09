@@ -202,7 +202,7 @@ class GatewaySessions:
 
     # ── what hello.ok reports (server.py reads these) ────────────────────────────────────────
 
-    caps_extra = {"gateway": True, "live": True}
+    caps_extra = {"gateway": True, "live": True, "profiles": True}
 
     def _is_busy(self, chat_id: str) -> bool:
         chat = self._chat_for(chat_id)
@@ -504,27 +504,35 @@ class GatewaySessions:
         await self._send(chat_id, P.assistant_delta(text))
         await self._send(chat_id, P.turn_done())
 
-    async def _profile_command(self, chat_id: str, arg: str, said: str, mode: str | None) -> None:
-        """``/profile`` lists the agents; ``/profile <name>`` starts a new chat in that one."""
-        current = self._device_profile.get(chat_id) or "default"
+    def _current_profile(self, chat_id: str) -> str:
+        return self._device_profile.get(chat_id) or "default"
+
+    async def on_profiles_list(self, chat_id: str) -> None:
+        """The profile picker's rows (``profiles``)."""
+        names = await self._profile_names() if await self._ready(chat_id) else None
+        await self._send(chat_id, P.profiles(self._current_profile(chat_id), names or []))
+
+    async def on_profile_set(self, chat_id: str, name: str) -> None:
+        """The picker's choice: a new chat in that profile (answered by ``profile``, after the
+        ``active`` / ``sessions`` / ``history`` of the new chat)."""
         if not await self._ready(chat_id):
+            await self._send(chat_id, P.profile_result(False, OFFLINE, self._current_profile(chat_id)))
             return
+        ok, text = await self._switch_profile(chat_id, name)
+        await self._send(chat_id, P.profile_result(ok, text, self._current_profile(chat_id)))
+
+    async def _switch_profile(self, chat_id: str, arg: str) -> tuple[bool, str]:
+        """Point the device at a profile and start a new chat there; ``(ok, what to tell the wearer)``."""
+        current = self._current_profile(chat_id)
         names = await self._profile_names()
         if names is None:
-            await self._say(chat_id, "Couldn't read the profile list.", mode, said)
-            return
+            return False, "Couldn't read the profile list."
         listing = ", ".join(n + (" (current)" if n == current else "") for n in names)
-        if not arg:
-            await self._say(chat_id, f"Profiles: {listing}. Say /profile and a name to switch.",
-                            mode, said)
-            return
         wanted = next((n for n in names if n.lower() == arg.lower()), None)
         if wanted is None and arg.lower() in DEFAULT_NAMES:
             wanted = "default"
         if wanted is None or not (wanted == "default" or PROFILE_NAME.fullmatch(wanted)):
-            await self._say(chat_id, f"No profile named {arg[:40]}. Profiles: {listing}.",
-                            mode, said)
-            return
+            return False, f"No profile named {arg[:40]}. Profiles: {listing}."
         before = self._session_by_chat.get(chat_id)
         if wanted == "default":
             self._device_profile.pop(chat_id, None)
@@ -539,10 +547,26 @@ class GatewaySessions:
             else:
                 self._device_profile[chat_id] = current
             self._save_state()
-            await self._say(chat_id, f"Couldn't start a chat in {wanted}.", mode, said)
-            return
+            return False, f"Couldn't start a chat in {wanted}."
         self._save_state()
-        await self._say(chat_id, f"Now on profile {wanted}. New chat started.", mode, said)
+        return True, f"Now on profile {wanted}. New chat started."
+
+    async def _profile_command(self, chat_id: str, arg: str, said: str, mode: str | None) -> None:
+        """``/profile`` lists the agents; ``/profile <name>`` starts a new chat in that one."""
+        if not await self._ready(chat_id):
+            return
+        if arg:
+            _, text = await self._switch_profile(chat_id, arg)
+            await self._say(chat_id, text, mode, said)
+            return
+        names = await self._profile_names()
+        if names is None:
+            await self._say(chat_id, "Couldn't read the profile list.", mode, said)
+            return
+        current = self._current_profile(chat_id)
+        listing = ", ".join(n + (" (current)" if n == current else "") for n in names)
+        await self._say(chat_id, f"Profiles: {listing}. Say /profile and a name to switch.",
+                        mode, said)
 
     # ── messages, queue and stop ─────────────────────────────────────────────────────────────
 
