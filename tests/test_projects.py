@@ -170,3 +170,19 @@ async def test_opening_a_project_chat_runs_it_in_that_chat_folder(adapter):
     store.metadata.clear()
     await a.on_sessions_switch("g2", "plain")
     assert store.metadata == {}
+
+
+def test_load_projects_reads_the_named_profiles_own_db(tmp_path):
+    """Each profile keeps its own projects.db in its home: a coding-profile project is not in the
+    default's, and a profile with no db is empty (and none is created there)."""
+    pdb = pytest.importorskip("hermes_cli.projects_db")
+    home = tmp_path / "profiles" / "coding"
+    folder = tmp_path / "parser"
+    home.mkdir(parents=True)
+    folder.mkdir()
+    with pdb.connect_closing(home / "projects.db") as conn:
+        pdb.create_project(conn, name="Parser", folders=[str(folder)])
+    found = PR.load_projects(home)
+    assert [(p.name, p.path) for p in found] == [("Parser", str(folder))]
+    assert PR.load_projects(tmp_path / "profiles" / "nobody") == []
+    assert not (tmp_path / "profiles" / "nobody").exists()
