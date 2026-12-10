@@ -116,7 +116,7 @@ class GatewaySessions:
         list_rows: Callable[[], list[dict]],
         read_history: Callable[[str], tuple[list[dict], bool]],
         transcribe: Callable[[bytes], str] | None = None,
-        load_projects: Callable[[], list] = PR.load_projects,
+        load_projects: Callable[..., list] = PR.load_projects,
         status=None,
         state_path: Path | None = None,
         hermes_bin: str | None = None,
@@ -154,6 +154,8 @@ class GatewaySessions:
         self._device_profile: dict[str, str] = {}
         self._profile_of: dict[str, str] = {}
         self._profile_read_only: set[str] = set()
+        # profile name -> its home folder (``profiles.list``), where its own projects.db lives.
+        self._profile_home: dict[str, str] = {}
         self._load_state()
 
     # ── lifecycle ────────────────────────────────────────────────────────────────────────────
@@ -305,6 +307,18 @@ class GatewaySessions:
                 item["readonly"] = True
         return items
 
+    async def _projects_of(self, profile: str | None) -> list:
+        """The projects of a profile (None: the gateway's own); each profile has its own list."""
+        loop = asyncio.get_running_loop()
+        if not profile:
+            return await loop.run_in_executor(None, self._load_projects)
+        if profile not in self._profile_home:
+            await self._profile_names()
+        home = self._profile_home.get(profile)
+        if not home:
+            return []
+        return await loop.run_in_executor(None, self._load_projects, home)
+
     async def _profile_rows(self, profile: str, scope: str) -> list[dict]:
         try:
             result = await self._rpc("session.list", profile=profile, scope=scope, picker=True,
@@ -314,7 +328,7 @@ class GatewaySessions:
             return []
         return [r for r in result.get("sessions") or result.get("rows") or [] if isinstance(r, dict)]
 
-    async def _profile_items(self, profile: str) -> list[dict]:
+    async def _profile_items(self, profile: str, projects: list | None = None) -> list[dict]:
         """The chat list of another profile, read through the gateway (its store is not ours).
 
         The stored feed omits every chat some client has open (it is in the live feed instead,
@@ -330,8 +344,10 @@ class GatewaySessions:
             seen.add(sid)
             rows.append({"id": sid, "title": row.get("title"), "preview": row.get("preview"),
                          "last_active": row.get("last_active_at") or row.get("started_at"),
-                         "started_at": row.get("started_at"), "source": row.get("source")})
-        items = session_items((), lambda _sid: None, rows)
+                         "started_at": row.get("started_at"), "source": row.get("source"),
+                         "cwd": row.get("cwd"), "project_id": row.get("project_id")})
+        items = session_items((), lambda _sid: None, rows,
+                              (lambda row: PR.project_for(row, projects)) if projects else None)
         by_id = {r["id"]: r for r in rows}
         for item in items:
             self._profile_of[item["id"]] = profile
@@ -343,8 +359,11 @@ class GatewaySessions:
     async def on_sessions_list(self, chat_id: str) -> None:
         profile = self._device_profile.get(chat_id)
         if profile:
-            items = await self._profile_items(profile)
-            await self._send(chat_id, P.sessions(items, self._session_by_chat.get(chat_id, ""), None))
+            projects = await self._projects_of(profile)
+            items = await self._profile_items(profile, projects)
+            await self._send(chat_id, P.sessions(
+                items, self._session_by_chat.get(chat_id, ""),
+                PR.project_rows(projects, items) if projects else None))
             return
         loop = asyncio.get_running_loop()
         projects = await loop.run_in_executor(None, self._load_projects)
@@ -452,8 +471,7 @@ class GatewaySessions:
                                   "client": self._client}
         profile = self._device_profile.get(chat_id)
         if project:
-            loop = asyncio.get_running_loop()
-            projects = await loop.run_in_executor(None, self._load_projects)
+            projects = await self._projects_of(profile)
             info = next((p for p in projects if p.id == project), None)
             folder = PR.usable_dir(info.path) if info else None
             if folder is None:
@@ -506,6 +524,9 @@ class GatewaySessions:
             log.info("profiles.list refused: %s", e.reason)
             return None
         rows = [r for r in result.get("profiles") or [] if isinstance(r, dict)]
+        for r in rows:
+            if isinstance(r.get("name"), str) and isinstance(r.get("path"), str) and r["path"]:
+                self._profile_home[r["name"]] = r["path"]
         names = [r["name"] for r in rows if isinstance(r.get("name"), str)
                  and not r.get("is_default")]
         return ["default"] + sorted(names)

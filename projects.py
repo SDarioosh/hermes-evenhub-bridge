@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 log = logging.getLogger("hermes-evenhub-bridge")
@@ -26,11 +27,21 @@ class ProjectInfo:
     folders: tuple[str, ...]
 
 
-def load_projects() -> list[ProjectInfo]:
-    """The active (not archived) projects, or [] when Hermes has none or can't say."""
+def load_projects(home: str | os.PathLike | None = None) -> list[ProjectInfo]:
+    """The active (not archived) projects, or [] when Hermes has none or can't say.
+
+    Every Hermes profile keeps its own ``projects.db`` in its home folder, so a project made in
+    the Desktop's coding profile is not in the default profile's. ``home`` names another
+    profile's folder (``profiles.list`` ``path``); without it the gateway's own is read.
+    """
     try:
         from hermes_cli import projects_db as pdb
-        with pdb.connect_closing() as conn:
+        db_path = None
+        if home:
+            db_path = Path(home) / "projects.db"
+            if not db_path.is_file():  # connect() would create an empty one
+                return []
+        with pdb.connect_closing(db_path) as conn:
             projects = pdb.list_projects(conn)
     except Exception as e:  # an unreadable projects.db names no project
         log.debug("could not load projects: %s", e)

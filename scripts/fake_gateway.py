@@ -41,7 +41,10 @@ PROVIDERS = [
 FAKE_PROJECT_DIRS = {
     "athena": os.path.join(os.environ.get("TMPDIR", "/tmp"), "fake-projects", "athena"),
     "garden": os.path.join(os.environ.get("TMPDIR", "/tmp"), "fake-projects", "garden"),
+    "parser": os.path.join(os.environ.get("TMPDIR", "/tmp"), "fake-projects", "parser"),
 }
+# Each profile has its own projects.db: the coding profile's project is not in the default one.
+CODING_HOME = "/fake/profiles/coding"
 _quiet = logging.getLogger("fake-gateway")
 _quiet.setLevel(logging.INFO)
 CONTROL_FILE = Path(os.environ.get("TMPDIR", "/tmp")) / "fake-gateway.json"
@@ -131,6 +134,7 @@ class FakeGateway:
             {"role": "user", "content": "Rename parse() to parse_text()."},
             {"role": "assistant", "content": "Done, 4 call sites updated."}]))
         c1.profile = "coding"
+        c1.project_id, c1.cwd = "p_parser", FAKE_PROJECT_DIRS["parser"]
         c1.desktop_open = True  # the coding chat that is "currently active" on Desktop
         c2 = self.add(FakeSession("c2", "Fix flaky tests", age=9000, messages=[
             {"role": "user", "content": "Why is test_sync flaky?"},
@@ -255,7 +259,8 @@ class FakeGateway:
             stored = p.get("scope", "live") == "stored"
             rows = [{"session_id": s.sid, "id": s.sid, "title": s.title, "source": s.source,
                      "started_at": s.last_active, "last_active_at": s.last_active,
-                     "message_count": len(s.messages), "running": False}
+                     "message_count": len(s.messages), "running": False,
+                     "cwd": s.cwd, "project_id": s.project_id}
                     for s in self.sessions.values()
                     if s.profile == p.get("profile")
                     and bool(s.subscribers or s.desktop_open) != stored]
@@ -551,17 +556,23 @@ async def main() -> None:
 
     gw = FakeGateway()
     await gw.start(int(os.environ.get("FAKE_GATEWAY_PORT", "0")))
-    projects = []
+    projects, coding_projects = [], []
     if os.environ.get("FAKE_PROJECTS"):
         for d in FAKE_PROJECT_DIRS.values():
             os.makedirs(d, exist_ok=True)
+        coding_projects = [PR.ProjectInfo("p_parser", "Parser", FAKE_PROJECT_DIRS["parser"],
+                                          (FAKE_PROJECT_DIRS["parser"],))]
         projects = [PR.ProjectInfo("p_athena", "Athena", FAKE_PROJECT_DIRS["athena"], (FAKE_PROJECT_DIRS["athena"],)),
                     PR.ProjectInfo("p_garden", "Garden planner", FAKE_PROJECT_DIRS["garden"], (FAKE_PROJECT_DIRS["garden"],))]
+
+    def load_projects(home=None):
+        return list(coding_projects if home == CODING_HOME else projects)
+
     registry = ConnectionRegistry()
     transcriber = FakeTranscriber()
     state = Path(tempfile.mkdtemp(prefix="fake-g2-state-")) / "state.json"
     sessions = GatewaySessions(registry, list_rows=gw.list_rows, read_history=gw.history,
-                               transcribe=transcriber.transcribe, load_projects=lambda: list(projects),
+                               transcribe=transcriber.transcribe, load_projects=load_projects,
                                state_path=state, hermes_bin=tickets_bin(gw), version="fake")
     port = int(os.environ.get("EVENHUB_BRIDGE_PORT", "8766"))
     server = BridgeServer(BridgeConfig(token=os.environ.get("EVENHUB_BRIDGE_TOKEN", "dev"),

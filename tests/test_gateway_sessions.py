@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 
+from hermes_evenhub_bridge import projects as PR
 from hermes_evenhub_bridge.connections import ConnectionRegistry
 from hermes_evenhub_bridge.gateway_sessions import GLASSES_NOTE, READ_ONLY, GatewaySessions
 
@@ -66,15 +67,17 @@ async def rig(tmp_path):
     gw.reply_seconds, gw.step, gw.tool_seconds, gw.prompt_kind, gw.reply_lines = 0.3, 0.05, 0, "", 0
     await gw.start()
     registry = ConnectionRegistry()
+    homes: dict = {}  # profile home (None: the gateway's own) -> its projects
     sessions = GatewaySessions(
         registry, list_rows=gw.list_rows, read_history=gw.history,
-        transcribe=lambda pcm: "hello", load_projects=lambda: [],
+        transcribe=lambda pcm: "hello", load_projects=lambda home=None: homes.get(home, []),
         state_path=tmp_path / "state.json", hermes_bin=fake_gateway.tickets_bin(gw, str(tmp_path)),
         version="test")
     sessions.link._backoff = (0.05,)
     sessions.start()
     assert await sessions.link.wait_up(15)
     r = Rig(gw, sessions, registry)
+    r.homes = homes
     r.connect()
     yield r
     await sessions.stop()
@@ -420,6 +423,30 @@ async def test_default_chats_never_send_a_profile(rig):
         json.loads(rig.s._state_path.read_text())["profiles"]["devices"] == {}
 
 
+async def test_another_profiles_own_projects_are_listed(rig, tmp_path):
+    """Each profile has its own projects.db: a project made in coding is not in the default's."""
+    folder = tmp_path / "parser"
+    folder.mkdir()
+    default_home, coding_home = "/fake", "/fake/profiles/coding"
+    rig.homes[None] = [PR.ProjectInfo("p_default", "Default one", None, ())]
+    rig.homes[coding_home] = [PR.ProjectInfo("p_parser", "Parser", str(folder), (str(folder),))]
+    rig.gw.sessions["c1"].project_id, rig.gw.sessions["c1"].cwd = "p_parser", str(folder)
+    await rig.s.on_text("g2", "/profile coding")
+    await rig.s.on_sessions_list("g2")
+    frame = rig.frames("g2", "sessions")[-1]
+    assert frame["projects"] == [{"id": "p_parser", "name": "Parser", "count": 1}]
+    assert {i["id"]: i.get("project") for i in frame["items"] if i["id"].startswith("c")} == {
+        "c1": "p_parser", "c2": None}
+    # a new chat in that project starts in its folder, in the coding profile
+    await rig.s.on_sessions_new("g2", project="p_parser")
+    create = rig.calls("session.create")[-1]
+    assert (create["profile"], create["cwd"], create["project_id"]) == ("coding", str(folder), "p_parser")
+    # back on the default profile the default's projects are shown, not coding's
+    await rig.s.on_text("g2", "/profile default")
+    await rig.s.on_sessions_list("g2")
+    assert [p["id"] for p in rig.frames("g2", "sessions")[-1]["projects"]] == ["p_default"]
+
+
 async def test_unknown_profile_changes_nothing(rig):
     sid = await new_chat(rig)
     rig.clear()
@@ -433,7 +460,7 @@ async def test_profile_state_survives_a_restart(rig, tmp_path):
     sid = rig.frames(t="active")[-1]["id"]
     again = GatewaySessions(
         rig.registry, list_rows=rig.gw.list_rows, read_history=rig.gw.history,
-        load_projects=lambda: [], state_path=rig.s._state_path,
+        load_projects=lambda home=None: [], state_path=rig.s._state_path,
         hermes_bin=fake_gateway.tickets_bin(rig.gw, str(tmp_path)), version="test")
     assert again._device_profile == {"g2": "coding"} and again._profile_of == {sid: "coding"}
 
