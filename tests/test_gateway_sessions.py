@@ -427,7 +427,7 @@ async def test_another_profiles_own_projects_are_listed(rig, tmp_path):
     """Each profile has its own projects.db: a project made in coding is not in the default's."""
     folder = tmp_path / "parser"
     folder.mkdir()
-    default_home, coding_home = "/fake", "/fake/profiles/coding"
+    coding_home = "/fake/profiles/coding"
     rig.homes[None] = [PR.ProjectInfo("p_default", "Default one", None, ())]
     rig.homes[coding_home] = [PR.ProjectInfo("p_parser", "Parser", str(folder), (str(folder),))]
     rig.gw.sessions["c1"].project_id, rig.gw.sessions["c1"].cwd = "p_parser", str(folder)
