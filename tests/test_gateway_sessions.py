@@ -253,19 +253,44 @@ async def test_desktop_turn_is_live_on_the_glasses(rig):
     await rig.until(lambda: [f for f in plain.frames if f["t"] == "history"])
 
 
-async def test_model_picker(rig):
+async def test_model_pick_is_for_new_chats_only(rig):
     sid = await new_chat(rig)
     await rig.s.on_models_list("g2")
     models = rig.frames(t="models")[-1]
     assert models["current"] == {"model": "claude-sonnet-4-5", "provider": "anthropic"}
     assert models["providers"][0]["slug"] == "anthropic"
-    rig.gw.sessions[sid].revision = 7  # another viewer edited the chat: the retry adopts it
     await rig.s.on_model_set("g2", "gemini", "gemini-3-pro")
-    assert rig.frames(t="model")[-1]["ok"] is True
-    assert rig.gw.sessions[sid].model == ("gemini-3-pro", "gemini")
-    # The next new chat starts on the glasses' pick.
+    assert rig.frames(t="model")[-1] == {"t": "model", "ok": True, "text": "New chats use gemini-3-pro."}
+    # The open chat keeps its model; nothing was changed on it.
+    assert rig.gw.sessions[sid].model == ("claude-sonnet-4-5", "anthropic")
+    assert not rig.calls("session.mutate")
+    # The picker shows what a new chat will use, even with a chat open.
+    await rig.s.on_models_list("g2")
+    shown = rig.frames(t="models")[-1]
+    assert shown["current"] == {"model": "gemini-3-pro", "provider": "gemini"}
+    assert [r["slug"] for r in shown["providers"] if r["current"]] == ["gemini"]
+    new = await new_chat(rig)
+    assert rig.calls("session.create")[-1]["model"] == "gemini-3-pro"
+    assert rig.gw.sessions[new].model == ("gemini-3-pro", "gemini")
+    # A second pick moves on without touching either chat.
+    await rig.s.on_model_set("g2", "anthropic", "claude-haiku-4-5")
+    assert rig.gw.sessions[sid].model == ("claude-sonnet-4-5", "anthropic")
+    assert rig.gw.sessions[new].model == ("gemini-3-pro", "gemini")
+    await new_chat(rig)
+    assert rig.calls("session.create")[-1]["model"] == "claude-haiku-4-5"
+
+
+async def test_model_pick_is_per_profile(rig):
+    await rig.s.on_model_set("g2", "gemini", "gemini-3-pro")
+    await rig.s.on_profile_set("g2", "coding", new_chat=False)
+    await rig.s.on_model_set("g2", "anthropic", "claude-opus-4-5")
+    await new_chat(rig)
+    assert rig.calls("session.create")[-1]["model"] == "claude-opus-4-5"
+    assert rig.calls("session.create")[-1]["profile"] == "coding"
+    await rig.s.on_profile_set("g2", "default", new_chat=False)
     await new_chat(rig)
     assert rig.calls("session.create")[-1]["model"] == "gemini-3-pro"
+    assert "profile" not in rig.calls("session.create")[-1]
 
 
 async def test_gateway_restart_reattaches(rig):
@@ -325,7 +350,7 @@ async def test_requests_match_the_gateway_contracts(rig):
         assert canonical_param_problems(contract, params) == [], (method, params)
         checked.add(method)
     assert {"session.create", "prompt.submit", "session.resume", "session.detach",
-            "clarify.respond", "approval.respond", "model.options", "session.mutate",
+            "clarify.respond", "approval.respond", "model.options",
             "runtime.describe", "client.capabilities", "session.redirect",
             "session.interrupt"} <= checked
 
