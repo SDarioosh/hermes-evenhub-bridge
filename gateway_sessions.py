@@ -902,7 +902,11 @@ class GatewaySessions:
         pick = self._pick_for(profile)
         if pick:
             current_model, current_provider = pick["model"], pick["provider"]
-        rows = picker_providers(payload.get("providers"), current_model, current_provider)
+        providers = payload.get("providers")
+        if pick:
+            # The gateway marks its own default as current; the pick replaces it.
+            providers = [{**p, "is_current": False} for p in providers or [] if isinstance(p, dict)]
+        rows = picker_providers(providers, current_model, current_provider)
         await self._send(chat_id, P.models(current_model, current_provider, rows))
 
     async def on_model_set(self, chat_id: str, provider: str, model: str) -> None:

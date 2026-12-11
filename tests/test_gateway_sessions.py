@@ -266,7 +266,9 @@ async def test_model_pick_is_for_new_chats_only(rig):
     assert not rig.calls("session.mutate")
     # The picker shows what a new chat will use, even with a chat open.
     await rig.s.on_models_list("g2")
-    assert rig.frames(t="models")[-1]["current"] == {"model": "gemini-3-pro", "provider": "gemini"}
+    shown = rig.frames(t="models")[-1]
+    assert shown["current"] == {"model": "gemini-3-pro", "provider": "gemini"}
+    assert [r["slug"] for r in shown["providers"] if r["current"]] == ["gemini"]
     new = await new_chat(rig)
     assert rig.calls("session.create")[-1]["model"] == "gemini-3-pro"
     assert rig.gw.sessions[new].model == ("gemini-3-pro", "gemini")
