@@ -60,8 +60,8 @@ Every request about a chat of another profile carries `profile`, so the gateway 
 agent, as Desktop's profile switcher does. The chat list and a chat's history are that profile's,
 read through the gateway (`session.list`, `session.transcript`). The list merges the live feed (chats some client has open, e.g. on Desktop) with the stored one, which omits them. The device's profile and the
 profile of each open chat are kept in `even_g2_state.json`. Chats of the default profile never
-send `profile`. The glasses' model pick applies to the default profile only; another profile's
-new chats start on that profile's own model.
+send `profile`. The glasses' model pick is kept per profile: the default profile's, and one for each
+other profile (a profile without a pick starts new chats on its own model).
 
 ## Model choice
 
@@ -122,7 +122,8 @@ a messaging platform. The frames above keep their meaning; what changes behind t
   so Desktop sees the glasses' queued messages. `now` is `session.redirect`.
 - `stop` drops this device's queued messages and interrupts the turn (`hold_queue`): background
   processes keep running, unlike `/stop`.
-- `models.list` / `model.set` read `model.options` and change the open chat's model
-  (`session.mutate`); the pick is also used for the glasses' next new chats.
+- `models.list` / `model.set` pick the model **new chats** start on (`session.create`), per profile.
+  `models` shows that pick; chats that already exist are never changed, each keeps its own model, so
+  chats on different models can run side by side. `model.set` answers `New chats use <model>.`
 - Tool activity, approvals and questions come from the gateway's event stream. Approvals and
   questions answered on Desktop take the card off the glasses (`prompt.done`).

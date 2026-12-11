@@ -145,7 +145,10 @@ class GatewaySessions:
         self._chats: dict[str, Chat] = {}
         # device -> the chat it has open
         self._session_by_chat: dict[str, str] = {}
+        # The model new chats start on: the default profile's pick, and one per other profile.
+        # It never touches a chat that already exists: each chat keeps its own model.
         self._model_pick: dict[str, str] = {}
+        self._profile_pick: dict[str, dict[str, str]] = {}
         self._read_only: set[str] = set()
         # Hermes profiles (agents): device -> the profile its new chats start in (absent = the
         # gateway's own/default profile), and session -> the profile it lives in. Every request
@@ -189,6 +192,12 @@ class GatewaySessions:
         pick = data.get("model") if isinstance(data, dict) else None
         if isinstance(pick, dict) and all(isinstance(pick.get(k), str) for k in ("model", "provider")):
             self._model_pick = {"model": pick["model"], "provider": pick["provider"]}
+        picks = data.get("profile_models") if isinstance(data, dict) else None
+        if isinstance(picks, dict):
+            for name, one in picks.items():
+                if (isinstance(name, str) and PROFILE_NAME.fullmatch(name) and isinstance(one, dict)
+                        and all(isinstance(one.get(k), str) for k in ("model", "provider"))):
+                    self._profile_pick[name] = {"model": one["model"], "provider": one["provider"]}
 
     def _save_state(self) -> None:
         data: dict[str, Any] = {"devices": self._session_by_chat}
@@ -198,6 +207,8 @@ class GatewaySessions:
             data["profiles"] = {"devices": self._device_profile, "sessions": self._profile_of}
         if self._model_pick:
             data["model"] = self._model_pick
+        if self._profile_pick:
+            data["profile_models"] = self._profile_pick
         try:
             self._state_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self._state_path.with_suffix(".tmp")
@@ -494,9 +505,13 @@ class GatewaySessions:
         await self.on_sessions_list(chat_id)
         await self._send(chat_id, P.history(sid, []))
 
+    def _pick_for(self, profile: str | None) -> dict[str, str]:
+        """The model a new chat in ``profile`` starts on (empty: that profile's own default)."""
+        return self._profile_pick.get(profile, {}) if profile else self._model_pick
+
     async def _create(self, params: dict, profile: str | None = None) -> str | None:
-        # The glasses' model pick belongs to the default profile; another profile starts on its own.
-        attempts = [{**params, **self._model_pick}] if self._model_pick and not profile else []
+        pick = self._pick_for(profile)
+        attempts = [{**params, **pick}] if pick else []
         attempts.append(params)
         for attempt in attempts:
             try:
@@ -871,25 +886,27 @@ class GatewaySessions:
     # ── models ───────────────────────────────────────────────────────────────────────────────
 
     async def on_models_list(self, chat_id: str) -> None:
+        """The picker's rows. The pick is for new chats, so the current model shown is the one a
+        new chat starts on, whatever chat is open."""
         if not await self._ready(chat_id):
             await self._send(chat_id, P.models("", "", [], note=OFFLINE))
             return
-        sid = self._session_by_chat.get(chat_id)
-        params = {"session_id": sid} if sid and sid in self._chats else {}
+        profile = self._device_profile.get(chat_id)
         try:
-            payload = await self._rpc("model.options", timeout=60, **params)
+            payload = await self._rpc("model.options", timeout=60, profile=profile)
         except GatewayError as e:
             await self._send(chat_id, P.models("", "", [], note=f"no model list ({e.reason})"))
             return
         current_model = str(payload.get("model") or "")
         current_provider = str(payload.get("provider") or "")
-        if not params and self._model_pick:
-            # No chat open: the model the glasses' next new chat starts on.
-            current_model, current_provider = self._model_pick["model"], self._model_pick["provider"]
+        pick = self._pick_for(profile)
+        if pick:
+            current_model, current_provider = pick["model"], pick["provider"]
         rows = picker_providers(payload.get("providers"), current_model, current_provider)
         await self._send(chat_id, P.models(current_model, current_provider, rows))
 
     async def on_model_set(self, chat_id: str, provider: str, model: str) -> None:
+        """Choose the model new chats start on. Chats that already exist keep their own."""
         provider, model = provider.strip(), model.strip()
         if not (valid_model_arg(provider) and valid_model_arg(model)):
             await self._send(chat_id, P.model_result(False, "invalid model"))
@@ -897,41 +914,14 @@ class GatewaySessions:
         if not await self._ready(chat_id):
             await self._send(chat_id, P.model_result(False, OFFLINE))
             return
-        chat = self._chat_for(chat_id)
-        if chat is None:
-            self._model_pick = {"model": model, "provider": provider}
-            self._save_state()
-            await self._send(chat_id, P.model_result(True, f"New chats use {model}."))
-            return
-        result: dict = {}
-        for _ in range(2):
-            try:
-                result = await self._rpc(
-                    "session.mutate", session_id=chat.session_id, request_id=uuid.uuid4().hex,
-                    expected_revision=chat.revision, expected_generation=chat.generation,
-                    operation="model", payload={"model": model, "provider": provider})
-                break
-            except GatewayError as e:
-                if e.reason in ("revision_conflict", "stale_generation"):
-                    chat.revision = self._int(e.data.get("revision"), chat.revision)
-                    chat.generation = self._int(e.data.get("execution_generation"), chat.generation)
-                    continue
-                await self._send(chat_id, P.model_result(False, f"not switched ({e.reason})"))
-                return
-        status = result.get("status")
-        if status == "confirmation_required":
-            await self._send(chat_id, P.model_result(False, CONFIRM_ELSEWHERE))
-            return
-        if status == "refused":
-            await self._send(chat_id, P.model_result(False, f"not switched ({result.get('reason')})"))
-            return
-        chat.revision = self._int(result.get("revision"), chat.revision)
-        self._model_pick = {"model": model, "provider": provider}
+        pick = {"model": model, "provider": provider}
+        profile = self._device_profile.get(chat_id)
+        if profile:
+            self._profile_pick[profile] = pick
+        else:
+            self._model_pick = pick
         self._save_state()
-        note = result.get("note")
-        text = note if isinstance(note, str) and note else (
-            f"Switching to {model} after this reply." if chat.running else f"Now using {model}.")
-        await self._send(chat_id, P.model_result(True, text))
+        await self._send(chat_id, P.model_result(True, f"New chats use {model}."))
 
     # ── voice ────────────────────────────────────────────────────────────────────────────────
 
