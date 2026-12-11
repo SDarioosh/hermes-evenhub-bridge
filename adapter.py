@@ -75,6 +75,15 @@ class EvenG2Adapter(BasePlatformAdapter):
         self._status = StatusFile(status_path)
         self._gateway = None
         self._ntfy = NtfyPusher(self._bridge_cfg.ntfy)
+        if self._ntfy.enabled:
+            log.info("phone push: ntfy on (topic=%s, priority=%s, style=%s)",
+                     self._bridge_cfg.ntfy.topic, self._bridge_cfg.ntfy.priority,
+                     self._bridge_cfg.ntfy.style)
+        else:
+            # Silence here used to look exactly like "no pushes were owed": say it at startup.
+            log.warning("phone push: ntfy off — EVENHUB_NTFY_URL and EVENHUB_NTFY_TOPIC are not both in this "
+                        "process's environment; .env is read once at gateway start, so restart the gateway "
+                        "after changing it. No phone notifications will be sent until then")
         # chat_id -> the latest reply text of its running turn (the body of a push).
         self._last_reply: dict[str, str] = {}
         handler = self

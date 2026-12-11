@@ -136,4 +136,5 @@ class NtfyPusher:
             self._failed = True
             return False
         self._failed = False
+        log.info("phone push sent (%s)", kind)
         return True

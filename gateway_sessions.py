@@ -1057,7 +1057,11 @@ class GatewaySessions:
             text = payload.get("text") if isinstance(payload.get("text"), str) else ""
             if not text.strip() or payload.get("outcome") in ("cancelled", "interrupted"):
                 return
-        if self._notify is None or self._devices(sid):
+        if self._notify is None:
+            return
+        devices = self._devices(sid)
+        if devices:
+            log.debug("phone push skipped: %s still connected to %s", devices, sid)
             return
         task = asyncio.create_task(self._notify(kind, text))
         self._notify_tasks.add(task)
