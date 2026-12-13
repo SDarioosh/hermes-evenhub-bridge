@@ -9,6 +9,9 @@ Hermes install needed. Used by the tests and by the simulator:
 runs the real bridge server (gateway mode) on that port against the fake. Knobs, as in
 fake_hermes.py: FAKE_LONG_CHAT, FAKE_SESSIONS, FAKE_PROJECTS, FAKE_TOOL_SECONDS, FAKE_REPLY_SECONDS,
 FAKE_REPLY_LINES, FAKE_PROMPT=approval|clarify|open, FAKE_ASR_FAIL_EVERY.
+FAKE_BACKGROUND_SECONDS=N: each turn spawns a subagent and ends WITHOUT an answer while the child runs
+for N seconds (as the real gateway does: the session is idle, `subagent.list` shows the child); when
+it finishes, Hermes wakes itself with an automation turn that answers.
 
 `python scripts/fake_gateway.py desktop "<text>"` sends a message into the chat the glasses have
 open, as Desktop would (a turn the glasses didn't start).
@@ -86,6 +89,7 @@ class FakeSession:
         self.seq = 0
         self.profile: str | None = None  # the agent that owns it (None: the gateway's own)
         self.desktop_open = False  # a Desktop window has it open (live, with no glasses subscriber)
+        self.children: dict[str, str] = {}  # live subagents: id -> status
 
 
 class Conn:
@@ -114,6 +118,7 @@ class FakeGateway:
         self.tool_seconds = float(os.environ.get("FAKE_TOOL_SECONDS", "0"))
         self.prompt_kind = os.environ.get("FAKE_PROMPT", "")
         self.reply_lines = int(os.environ.get("FAKE_REPLY_LINES", "0"))
+        self.bg_seconds = float(os.environ.get("FAKE_BACKGROUND_SECONDS", "0"))
         self.step = 0.4
         self._seed()
 
@@ -338,6 +343,13 @@ class FakeGateway:
             s.model = (payload.get("model"), payload.get("provider"))
             s.revision += 1
             return {"session_id": s.sid, "operation": "model", "revision": s.revision}
+        if method == "subagent.list":
+            s = self._session(p)
+            return {"subagents": [{"subagent_id": k, "status": v} for k, v in s.children.items()],
+                    "delegations": []}
+        if method == "process.list":
+            self._session(p)
+            return {"processes": []}
         if method == "fake.desktop":
             sid = p.get("session_id") or next(
                 (s.sid for s in self.sessions.values() if s.subscribers), "s1")
@@ -394,6 +406,20 @@ class FakeGateway:
         streamed = ""
         outcome = "completed"
         try:
+            if self.bg_seconds > 0 and not row.get("automation"):
+                await asyncio.sleep(0.3)
+                await self.publish(s, "tool.start", {"tool_name": "delegate_task", "tool_call_id": "d1",
+                                                     "args": {"goal": "check the deploy"}}, aid)
+                child = f"child{next(self._n)}"
+                s.children[child] = "running"
+                await self.publish(s, "subagent.start", {"subagent_id": child, "goal": "check the deploy"}, aid)
+                await self.publish(s, "tool.complete", {"tool_name": "delegate_task", "tool_call_id": "d1",
+                                                        "is_error": False}, aid)
+                # The turn ends with no answer; the child keeps working while the session is idle.
+                s.messages.append({"role": "assistant", "content": ""})
+                await self.publish(s, "message.complete", {"text": "", "outcome": "completed"}, aid)
+                asyncio.create_task(self._child_finishes(s, child, text))
+                return
             if self.tool_seconds > 0:
                 await asyncio.sleep(0.3)
                 note = "Let me check that for you."
@@ -410,7 +436,8 @@ class FakeGateway:
             answer = await self._ask(s, aid)
             prefix = f"You answered: {answer}. " if answer is not None else ""
             while True:
-                reply = f"{prefix}[{s.model[0]}] You said: {text}"
+                reply = (f"{prefix}[{s.model[0]}] You said: {text}" if not row.get("automation")
+                         else "The deploy check finished: all green.")
                 reply += "".join(f"\nLine {i}: the canary passed and the deploy is promoted."
                                  for i in range(1, self.reply_lines + 1))
                 steps = max(2, int(self.reply_seconds / self.step))
@@ -448,6 +475,17 @@ class FakeGateway:
                 s.title = row["text"][:40]
             self._drain(s)
             await self.publish_info(s)
+
+    async def _child_finishes(self, s: FakeSession, child: str, text: str) -> None:
+        await asyncio.sleep(self.bg_seconds)
+        s.children.pop(child, None)
+        await self.publish(s, "subagent.complete", {"subagent_id": child, "status": "completed"})
+        # Hermes wakes itself with the child's result: an automation turn nobody typed.
+        aid = f"a{next(self._n)}"
+        s.pending.append({"admission_id": aid, "text": "", "status": "queued", "automation": True,
+                          "display_kind": "hidden", "client": {"name": "hermes", "kind": "automation"}})
+        self._drain(s)
+        await self.publish_info(s)
 
     async def _ask(self, s: FakeSession, aid: str) -> str | None:
         kind = self.prompt_kind

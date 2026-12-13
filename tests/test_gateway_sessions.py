@@ -36,9 +36,9 @@ class Rig:
         self.gw, self.s, self.registry = gw, sessions, registry
         self.ws: dict[str, FakeWS] = {}
 
-    def connect(self, device="g2", *, live=True):
+    def connect(self, device="g2", *, live=True, background=True):
         ws = self.ws[device] = FakeWS()
-        self.registry.register(device, ws, {"prompts": True, "live": live})
+        self.registry.register(device, ws, {"prompts": True, "live": live, "background": background})
         return ws
 
     def frames(self, device="g2", t=None):
@@ -65,6 +65,7 @@ async def rig(tmp_path):
     gw = fake_gateway.FakeGateway()
     # The fake reads FAKE_* knobs from the environment (the simulator sets them): pin them here.
     gw.reply_seconds, gw.step, gw.tool_seconds, gw.prompt_kind, gw.reply_lines = 0.3, 0.05, 0, "", 0
+    gw.bg_seconds = 0
     await gw.start()
     registry = ConnectionRegistry()
     homes: dict = {}  # profile home (None: the gateway's own) -> its projects
@@ -312,7 +313,7 @@ async def test_tickets_never_logged(rig, caplog):
 
 
 async def test_hello_caps(rig):
-    assert rig.s.caps_extra == {"gateway": True, "live": True, "profiles": True}
+    assert rig.s.caps_extra == {"gateway": True, "live": True, "profiles": True, "background": True}
 
 
 @pytest.mark.gateway
@@ -352,7 +353,7 @@ async def test_requests_match_the_gateway_contracts(rig):
     assert {"session.create", "prompt.submit", "session.resume", "session.detach",
             "clarify.respond", "approval.respond", "model.options",
             "runtime.describe", "client.capabilities", "session.redirect",
-            "session.interrupt"} <= checked
+            "session.interrupt", "subagent.list", "process.list"} <= checked
 
 
 async def test_model_pick_without_an_open_chat_is_for_new_chats(rig):
@@ -658,3 +659,55 @@ async def test_prompt_while_disconnected_is_pushed_as_needs_attention(rig):
                            "payload": {"prompt_id": "p3", "kind": "clarify", "question": "Which?"}})
     await rig.until(lambda: len(pushed) == 2)
     assert pushed == ["approval", "question"]
+
+
+# ── background work: a turn can end right after starting a subagent ──────────────────────────
+
+async def test_background_work_is_reported_before_turn_done(rig, monkeypatch):
+    """Hermes ends the turn after starting a subagent and the chat looks idle: the glasses are
+    told a child still runs (before turn.done), and again only when Hermes has answered."""
+    monkeypatch.setattr("hermes_evenhub_bridge.gateway_sessions.BACKGROUND_WAKE_SECONDS", 0.3)
+    rig.gw.bg_seconds = 0.8
+    await new_chat(rig)
+    rig.clear()
+    await rig.s.on_text("g2", "check the deploy", mode="queue")
+    await rig.until(lambda: len(rig.frames(t="turn.done")) == 2)
+    seq = [(f["t"], f.get("n")) for f in rig.frames() if f["t"] in ("background", "turn.done", "turn.start")]
+    assert seq[:3] == [("turn.start", None), ("background", 1), ("turn.done", None)]
+    # Hermes woke itself with the child's result: no "idle" report in between, and the zero
+    # arrives before the final turn.done.
+    assert seq[3:] == [("turn.start", None), ("background", 0), ("turn.done", None)]
+    assert rig.frames(t="turn.start")[1].get("from") == "hermes"
+
+
+async def test_background_is_not_sent_to_an_app_without_the_cap(rig):
+    rig.connect(background=False)
+    rig.gw.bg_seconds = 0.3
+    await new_chat(rig)
+    await rig.s.on_text("g2", "check the deploy", mode="queue")
+    await rig.until(lambda: rig.frames(t="turn.done"))
+    assert not rig.frames(t="background")
+
+
+async def test_opening_a_chat_with_a_running_child_says_so(rig):
+    sid = await new_chat(rig)
+    rig.gw.sessions[sid].children["c1"] = "running"
+    rig.clear()
+    await rig.s.on_sessions_switch("g2", sid)
+    types = [f["t"] for f in rig.frames()]
+    assert rig.frames(t="background") == [{"t": "background", "n": 1}]
+    assert types.index("history") < types.index("background")
+    rig.gw.sessions[sid].children.clear()
+
+
+async def test_background_count_skips_finished_work(rig, monkeypatch):
+    sid = await new_chat(rig)
+    chat = rig.s._chats[sid]
+
+    async def fake_rpc(method, **params):
+        if method == "subagent.list":
+            return {"subagents": [{"status": "running"}, {"status": "completed"}, {"status": "failed"}]}
+        return {"processes": [{"status": "running"}, {"status": "exited"}]}
+
+    monkeypatch.setattr(rig.s, "_rpc", fake_rpc)
+    assert await rig.s._background_count(chat) == 2

@@ -134,6 +134,11 @@ def turn_done():
     return json.dumps({"t": "turn.done"})
 
 
+def background(n):
+    """How many subagents / background processes Hermes still has running for the chat."""
+    return json.dumps({"t": "background", "n": n})
+
+
 def ping():
     return json.dumps({"t": "ping"})
 

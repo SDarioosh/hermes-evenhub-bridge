@@ -54,6 +54,12 @@ APPROVAL_LABELS = {"once": "Allow once", "session": "Allow for this chat",
                    "always": "Always allow", "deny": "Deny"}
 SKIP_CHOICE = "skip"
 BUSY_STATUSES = frozenset({"queued", "started"})
+# A subagent in `subagent.list` that is not over yet; a process in `process.list` is `running`.
+BACKGROUND_POLL_SECONDS = 5.0
+# When the last child finishes, Hermes usually wakes itself with its result a moment later: wait
+# for that turn before telling the glasses the chat is idle (they would flash "ready" and "(stopped)").
+BACKGROUND_WAKE_SECONDS = 2.5
+SUBAGENT_OVER = frozenset({"completed", "failed", "interrupted", "cancelled", "canceled", "error", "timeout"})
 PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 DEFAULT_NAMES = frozenset({"default", "main"})
 PROFILE_LIST_LIMIT = 200
@@ -104,6 +110,10 @@ class Chat:
     streamed: dict[str, str] = field(default_factory=dict)
     # Admissions this device was told started (turn.start) whose turn.done is still owed.
     owed_done: bool = False
+    # Subagents and background processes still running for this chat (the session itself is idle
+    # when its turn ended after starting them), and the task that watches them finish.
+    background: int = 0
+    bg_task: asyncio.Task | None = None
 
 
 class GatewaySessions:
@@ -220,7 +230,7 @@ class GatewaySessions:
 
     # ── what hello.ok reports (server.py reads these) ────────────────────────────────────────
 
-    caps_extra = {"gateway": True, "live": True, "profiles": True}
+    caps_extra = {"gateway": True, "live": True, "profiles": True, "background": True}
 
     def _is_busy(self, chat_id: str) -> bool:
         chat = self._chat_for(chat_id)
@@ -476,6 +486,8 @@ class GatewaySessions:
                 await self._send(chat_id, P.queue(self._queue_texts(chat)))
             for prompt in chat.prompts.values():
                 await self._show_prompt(chat_id, prompt)
+            # A chat opened while its subagents still run is not idle, whatever its history says.
+            await self._check_background(chat, force=True)
 
     async def on_sessions_new(self, chat_id: str, project: str | None = None) -> None:
         params: dict[str, Any] = {"request_id": uuid.uuid4().hex, "source": SOURCE,
@@ -1002,6 +1014,15 @@ class GatewaySessions:
                 await self._send_history(device, sid)
             await self._settle(chat)
             return
+        if kind in ("subagent.spawn_requested", "subagent.start", "subagent.complete"):
+            # No admission: a child finishing is the only sign the session has less to do.
+            if self._devices(sid):
+                # A task: the check may wait for Hermes's wake-up turn, whose events must not queue
+                # behind it.
+                task = asyncio.create_task(self._check_background(chat))
+                self._notify_tasks.add(task)
+                task.add_done_callback(self._notify_tasks.discard)
+            return
         if kind in ("approval.request", "clarify.request"):
             card = self._remember_prompt(chat, payload)
             if card is not None:
@@ -1131,7 +1152,57 @@ class GatewaySessions:
                 chat.own.pop(aid, None)
         chat.mine.clear()
         chat.finished.clear()
+        # Before turn.done: a turn that ended after starting a subagent is not "ready" for the glasses.
+        await self._check_background(chat, wait=False)
         for device in self._devices(chat.session_id):
             await self.on_sessions_list(device)
             await self._send(device, P.turn_done())
+
+    # ── background work ──────────────────────────────────────────────────────────────────────
+
+    async def _background_count(self, chat: Chat) -> int | None:
+        """Running subagents + background processes of the chat, or None when the gateway can't say."""
+        sid = chat.session_id
+        try:
+            agents = await self._rpc("subagent.list", session_id=sid)
+            procs = await self._rpc("process.list", session_id=sid)
+        except GatewayError as e:
+            log.debug("background check of %s failed: %s", sid, e.reason)
+            return None
+        count = 0
+        for row in agents.get("subagents") or []:
+            if isinstance(row, dict) and str(row.get("status") or "running") not in SUBAGENT_OVER:
+                count += 1
+        for row in procs.get("processes") or []:
+            if isinstance(row, dict) and str(row.get("status") or "running") == "running":
+                count += 1
+        return count
+
+    async def _check_background(self, chat: Chat, *, force: bool = False, wait: bool = True) -> None:
+        """Tell the glasses when the count of background work changes, and keep watching while
+        there is any: Hermes ends a turn right after starting it, and nothing says when it ends."""
+        count = await self._background_count(chat)
+        if count is None:
+            return
+        if count == 0 and chat.background and wait and not force:
+            await asyncio.sleep(BACKGROUND_WAKE_SECONDS)
+            if chat.running or any(r.get("status") in BUSY_STATUSES for r in chat.pending):
+                return  # Hermes woke up: that turn's turn.done reports the count again
+            count = await self._background_count(chat)
+            if count is None:
+                return
+        if count != chat.background or force:
+            chat.background = count
+            for device in self._devices(chat.session_id):
+                if self._registry.client_cap(device, "background"):
+                    await self._send(device, P.background(count))
+        if count and (chat.bg_task is None or chat.bg_task.done()):
+            chat.bg_task = asyncio.create_task(self._watch_background(chat))
+
+    async def _watch_background(self, chat: Chat) -> None:
+        while self._chats.get(chat.session_id) is chat and chat.background:
+            await asyncio.sleep(BACKGROUND_POLL_SECONDS)
+            if self._chats.get(chat.session_id) is not chat or not self._devices(chat.session_id):
+                return
+            await self._check_background(chat)
 
