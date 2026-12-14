@@ -800,6 +800,25 @@ class GatewaySessions:
                 await self._rpc("session.interrupt", session_id=chat.session_id,
                                      execution_generation=chat.generation, hold_queue=True)
 
+    async def on_queue_now(self, chat_id: str) -> None:
+        """A message queued by accident: the most recently queued one runs next instead of
+        waiting its turn. Its admission is cancelled and the text goes through the same path a
+        `text` with mode "now" takes: the running turn takes it as a redirect, or, with nothing
+        running, it is resubmitted ahead of the rest of the queue."""
+        chat = self._chat_for(chat_id)
+        if chat is None or not self._link.up:
+            return
+        waiting = [(aid, chat.own[aid]) for aid in self._own_waiting(chat)
+                   if aid not in chat.announced]
+        if not waiting:
+            return
+        aid, text = waiting[-1]
+        with contextlib.suppress(GatewayError):
+            await self._rpc("prompt.cancel", session_id=chat.session_id, admission_id=aid)
+        chat.own.pop(aid, None)
+        chat.mine.discard(aid)
+        await self._send_now(chat_id, chat, text)
+
     # ── prompts ──────────────────────────────────────────────────────────────────────────────
 
     def _remember_prompt(self, chat: Chat, data: dict) -> dict | None:

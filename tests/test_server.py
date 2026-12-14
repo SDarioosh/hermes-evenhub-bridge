@@ -16,6 +16,7 @@ class FakeAdapter:
     async def on_sessions_switch(self, chat_id, sid): self.calls.append(("switch", chat_id, sid))
     async def on_sessions_new(self, chat_id): self.calls.append(("new", chat_id))
     async def on_stop(self, chat_id): self.calls.append(("stop", chat_id))
+    async def on_queue_now(self, chat_id): self.calls.append(("queue.now", chat_id))
     async def on_audio(self, chat_id, pcm): self.calls.append(("audio", chat_id, bytes(pcm)))
     async def on_models_list(self, chat_id): self.calls.append(("models", chat_id))
     async def on_model_set(self, chat_id, provider, model):
@@ -211,7 +212,8 @@ async def test_hello_ok_advertises_models_and_routes_model_frames():
     try:
         async with await _hello(port) as ws:
             ok = json.loads(await asyncio.wait_for(ws.recv(), 2))
-            assert ok["caps"] == {"models": True, "queue": True, "prompts": True, "projects": True}
+            assert ok["caps"] == {"models": True, "queue": True, "queueNow": True,
+                                  "prompts": True, "projects": True}
             await ws.send(json.dumps({"t": "models.list"}))
             await ws.send(json.dumps({"t": "model.set", "provider": "gemini", "model": "g3"}))
             await ws.send(json.dumps({"t": "model.set", "provider": "gemini"}))  # no model
@@ -320,6 +322,20 @@ async def test_text_mode_is_routed_and_hello_ok_reports_the_queue():
         assert ("text", "g2", "a", "queue") in ad.calls
         assert ("text", "g2", "b", "now") in ad.calls
         assert ("text", "g2", "c", None) in ad.calls   # unknown mode: a plain message
+    finally:
+        await srv.stop()
+
+
+@pytest.mark.asyncio
+async def test_queue_now_is_routed_and_advertised():
+    srv, reg, ad, port = await _serve(adapter=ModeAdapter())
+    try:
+        async with await _hello(port) as ws:
+            ok = json.loads(await asyncio.wait_for(ws.recv(), 2))
+            assert ok["caps"]["queueNow"] is True
+            await ws.send(json.dumps({"t": "queue.now"}))
+            await asyncio.sleep(0.2)
+        assert ("queue.now", "g2") in ad.calls
     finally:
         await srv.stop()
 

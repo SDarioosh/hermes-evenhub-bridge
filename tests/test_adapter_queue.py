@@ -279,3 +279,43 @@ async def test_approval_without_glasses_is_pushed_but_not_with_them(tmp_path):
     a._registry.unregister("g2")
     result = await a._send_exec_approval_prompt(prompt)
     assert pusher.replies == ["approval"] and not result.success
+
+
+@pytest.mark.asyncio
+async def test_queue_now_promotes_the_last_queued_message(tmp_path, monkeypatch):
+    a = _adapter(tmp_path)
+    ws = FakeWS()
+    a._registry.register("g2", ws)
+    turns = Turns(a)
+    monkeypatch.setattr(a, "handle_message", turns.handle)
+
+    await a.on_text("g2", "first")
+    await a.on_text("g2", "second", mode="queue")
+    await a.on_text("g2", "third", mode="queue")
+    assert a.queued_messages("g2") == ["second", "third"]
+    await a.on_queue_now("g2")
+    # The most recently queued message jumps the queue, and the running turn stops.
+    assert a.queued_messages("g2") == ["third", "second"]
+    assert {"t": "queue", "items": ["third", "second"]} in ws.sent
+    await _until(lambda: turns.handled[:2] == ["first", "third"])
+    assert {"t": "turn.start", "text": "third"} in ws.sent
+    turns.finish()
+    await _until(lambda: turns.handled[:3] == ["first", "third", "second"])
+    turns.finish()
+    await _until(lambda: "turn.done" in ws.types())
+    assert a.queued_messages("g2") == []
+
+
+@pytest.mark.asyncio
+async def test_queue_now_with_nothing_queued_is_a_no_op(tmp_path, monkeypatch):
+    a = _adapter(tmp_path)
+    ws = FakeWS()
+    a._registry.register("g2", ws)
+    turns = Turns(a)
+    monkeypatch.setattr(a, "handle_message", turns.handle)
+
+    await a.on_text("g2", "first")
+    await a.on_queue_now("g2")
+    assert a.queued_messages("g2") == []
+    assert "queue" not in ws.types()
+    assert turns.handled == ["first"]

@@ -795,6 +795,28 @@ class EvenG2Adapter(BasePlatformAdapter):
             self._poller_tasks[chat_id] = asyncio.create_task(
                 self._emit_done_when_idle(session_key, chat_id))
 
+    async def on_queue_now(self, chat_id: str) -> None:
+        """A message queued by accident: the most recently queued one runs next instead of
+        waiting its turn. It moves to the head of the queue and the running turn stops at its
+        next check, as a `text` with mode "now" does. Nothing waiting: nothing to do."""
+        queue = self._queued.get(chat_id)
+        if not queue:
+            return
+        text = queue.pop()
+        queue.insert(0, text)
+        await self._registry.send_frame(chat_id, P.queue(queue))
+        if self._is_busy(chat_id):
+            session_key = self._session_key_for(self._source_for(chat_id))
+            interrupt = getattr(self, "interrupt_session_activity", None)
+            if callable(interrupt):
+                await interrupt(session_key, chat_id)
+        # A turn the bridge did not start has no poller to drain the queue when it ends.
+        poller = self._poller_tasks.get(chat_id)
+        if poller is None or poller.done():
+            session_key = self._session_key_for(self._source_for(chat_id))
+            self._poller_tasks[chat_id] = asyncio.create_task(
+                self._emit_done_when_idle(session_key, chat_id))
+
     async def _start_queued_turn(self, chat_id: str, text: str) -> None:
         try:
             await self._start_turn(chat_id, text)
