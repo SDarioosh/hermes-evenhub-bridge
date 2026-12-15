@@ -25,6 +25,10 @@ def test_reject_unknown_client():
         p.parse_client(json.dumps({"t": "nope"}))
 
 
+def test_parse_client_queue_now():
+    assert p.parse_client(json.dumps({"t": "queue.now"})) == {"t": "queue.now"}
+
+
 def test_tool_start_omits_empty_optional_fields():
     assert json.loads(p.tool_start("bash")) == {"t": "tool.start", "name": "bash"}
     assert json.loads(p.tool_start("bash", label="echo hi", emoji="⚙")) == {

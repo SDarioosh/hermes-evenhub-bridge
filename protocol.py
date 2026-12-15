@@ -7,6 +7,7 @@ CLIENT_TYPES = {
     "sessions.new",
     "text",
     "stop",
+    "queue.now",
     "audio.start",
     "audio.stop",
     "models.list",

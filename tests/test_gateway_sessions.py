@@ -711,3 +711,31 @@ async def test_background_count_skips_finished_work(rig, monkeypatch):
 
     monkeypatch.setattr(rig.s, "_rpc", fake_rpc)
     assert await rig.s._background_count(chat) == 2
+
+
+async def test_queue_now_promotes_the_last_queued_message(rig):
+    """A message queued by accident: the tap sends the most recently queued one now.
+    The running turn takes it as a redirect; the message queued before it still runs."""
+    await new_chat(rig)
+    rig.gw.reply_seconds = 2.0
+    await rig.s.on_text("g2", "long job", mode="queue")
+    await rig.until(lambda: rig.frames(t="assistant.delta"))
+    await rig.s.on_text("g2", "a", mode="queue")
+    await rig.s.on_text("g2", "b", mode="queue")
+    assert rig.frames(t="queue")[-1]["items"] == ["a", "b"]
+    await rig.s.on_queue_now("g2")
+    # "b" jumps the queue: the running turn is redirected to answer it at once.
+    assert rig.calls("session.redirect")[-1]["text"] == "b"
+    assert rig.frames(t="turn.start")[-1]["text"] == "b"
+    assert rig.frames(t="queue")[-1]["items"] == ["a"]
+    # "b" is answered first, then "a" still runs after it.
+    await rig.until(lambda: len(rig.frames(t="turn.start")) == 3, timeout=15)
+    assert [f["text"] for f in rig.frames(t="turn.start")] == ["long job", "b", "a"]
+    await rig.until(lambda: len(rig.frames(t="turn.done")) == 1, timeout=15)
+
+
+async def test_queue_now_with_nothing_queued_does_nothing(rig):
+    await new_chat(rig)
+    rig.clear()
+    await rig.s.on_queue_now("g2")
+    assert not rig.frames()
