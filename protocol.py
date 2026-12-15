@@ -24,11 +24,14 @@ def parse_client(raw: str) -> dict:
     return m
 
 
-def hello_ok(active, caps=None, busy=False, queued=None, prompts=None):
+def hello_ok(active, caps=None, busy=False, queued=None, prompts=None, heartbeat=None):
     msg = {"t": "hello.ok", "caps": caps or {}, "active": active, "busy": busy,
            "queued": list(queued or [])}
     if prompts:
         msg["prompts"] = list(prompts)
+    if heartbeat:
+        # Seconds between the bridge's pings on this socket; the app sets its silence limit from it.
+        msg["heartbeat"] = int(heartbeat)
     return json.dumps(msg)
 
 

@@ -235,7 +235,8 @@ class EvenG2Adapter(BasePlatformAdapter):
 
     async def _push_attention(self, chat_id: str, kind: str) -> None:
         """Hermes is waiting on the wearer and the glasses are not connected: tell the phone."""
-        if self._ntfy.enabled and not self._registry.is_connected(chat_id):
+        # is_alive, not is_connected: a socket that died quietly is still registered.
+        if self._ntfy.enabled and not await self._registry.is_alive(chat_id):
             await self._ntfy.notify(kind)
 
     async def send_clarify(self, chat_id, question, choices, clarify_id, session_key, metadata=None):
@@ -856,7 +857,7 @@ class EvenG2Adapter(BasePlatformAdapter):
                 asyncio.create_task(self._start_queued_turn(chat_id, text))
                 return
             reply = self._last_reply.pop(chat_id, "")
-            if reply and not self._registry.is_connected(chat_id):
+            if reply and self._ntfy.enabled and not await self._registry.is_alive(chat_id):
                 # The glasses are not connected: tell the phone the reply is ready.
                 await self._ntfy.notify("reply", reply)
             await self.on_sessions_list(chat_id)
