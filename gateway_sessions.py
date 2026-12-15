@@ -271,6 +271,12 @@ class GatewaySessions:
             if not live_only or self._live(device):
                 await self._send(device, frame)
 
+    async def _to_delta(self, sid: str, text: str, *, live_only: bool = False) -> None:
+        """Streamed reply text: grouped by the registry so a reply is a few frames, not hundreds."""
+        for device in self._devices(sid):
+            if not live_only or self._live(device):
+                await self._registry.send_delta(device, text)
+
     async def _ready(self, device: str) -> bool:
         if self._link.up or await self._link.wait_up(LINK_WAIT_SECONDS):
             return True
@@ -1047,7 +1053,7 @@ class GatewaySessions:
             text = payload.get("text") if isinstance(payload.get("text"), str) else ""
             if text:
                 chat.streamed[aid] = chat.streamed.get(aid, "") + text
-                await self._to(sid, P.assistant_delta(text), live_only=live_only)
+                await self._to_delta(sid, text, live_only=live_only)
         elif kind == "message.interim":
             text = payload.get("text") if isinstance(payload.get("text"), str) else ""
             chat.streamed.pop(aid, None)
@@ -1078,11 +1084,19 @@ class GatewaySessions:
             text = payload.get("text") if isinstance(payload.get("text"), str) else ""
             if not text.strip() or payload.get("outcome") in ("cancelled", "interrupted"):
                 return
-        if self._notify is None or self._devices(sid):
+        if self._notify is None:
             return
-        task = asyncio.create_task(self._notify(kind, text))
+        task = asyncio.create_task(self._notify_unless_watching(self._devices(sid), kind, text))
         self._notify_tasks.add(task)
         task.add_done_callback(self._notify_tasks.discard)
+
+    async def _notify_unless_watching(self, devices: list[str], kind: str, text: str) -> None:
+        """Skip the phone push only for glasses whose socket still answers: one that died
+        quietly stays registered until a send fails, and would otherwise swallow the push."""
+        for device in devices:
+            if await self._registry.is_alive(device):
+                return
+        await self._notify(kind, text)
 
     @staticmethod
     def _final_remainder(chat: Chat, aid: str, payload: dict) -> str:

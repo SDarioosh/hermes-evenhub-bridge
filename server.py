@@ -30,9 +30,18 @@ CAPS = {"models": True, "queue": True, "prompts": True, "projects": True}
 # stops the current turn and runs it next. Anything else is a plain message.
 TEXT_MODES = ("queue", "now")
 
-# The glasses app drops a socket that has been silent for 45 s, so an idle connection (or a
+# Older glasses apps drop a socket that has been silent for 45 s, so an idle connection (or a
 # long tool call) must still carry an app-level frame. WebSocket pings don't reach the app.
 HEARTBEAT_SECONDS = float(os.environ.get("EVENHUB_HEARTBEAT_SECONDS", 20))
+
+# Apps that say `heartbeat` in their hello read the interval from hello.ok and wait about
+# twice as long before calling the socket dead, so the bridge can check in rarely. Traffic
+# more often than every 45 s keeps the phone's Tailscale sending its own pings every 3 s,
+# which is most of what an idle connection costs the battery.
+QUIET_HEARTBEAT_SECONDS = float(os.environ.get("EVENHUB_QUIET_HEARTBEAT_SECONDS", 240))
+
+# The WebSocket ping sent with each heartbeat finds a socket that went quietly dead.
+PONG_TIMEOUT_SECONDS = 20.0
 
 
 class BridgeServer:
@@ -48,8 +57,11 @@ class BridgeServer:
             log.warning(
                 "EVENHUB_BRIDGE_TOKEN is empty; the G2 bridge will reject all "
                 "connections until a pairing token is configured")
+        # ping_interval=None: the library's own 20 s ping would wake the phone on its own
+        # schedule; _heartbeat sends the ping in the same moment as the app's frame instead.
         self._server = await websockets.serve(
-            self._handle, bind_host or self._cfg.ws_host, self._cfg.ws_port)
+            self._handle, bind_host or self._cfg.ws_host, self._cfg.ws_port,
+            ping_interval=None)
         self.port = self._server.sockets[0].getsockname()[1]
         return self.port
 
@@ -83,14 +95,17 @@ class BridgeServer:
         client_caps = hello.get("caps")
         self._registry.register(chat_id, ws, client_caps if isinstance(client_caps, dict) else None)
         self._adapter.refresh_status()
-        heartbeat = asyncio.create_task(self._heartbeat(ws))
+        caps_in = client_caps if isinstance(client_caps, dict) else {}
+        every = QUIET_HEARTBEAT_SECONDS if caps_in.get("heartbeat") else HEARTBEAT_SECONDS
+        heartbeat = asyncio.create_task(self._heartbeat(ws, every))
         try:
             # busy: a turn is still running, so a reconnecting app keeps waiting for turn.done.
             caps = {**CAPS, **getattr(self._adapter, "caps_extra", {})}
             await ws.send(P.hello_ok(active=self._adapter_active(chat_id), caps=caps,
                                      busy=self._adapter_busy(chat_id),
                                      queued=self._adapter_queued(chat_id),
-                                     prompts=self._adapter_prompts(chat_id)))
+                                     prompts=self._adapter_prompts(chat_id),
+                                     heartbeat=every))
             pcm: bytearray | None = None
             async for raw in ws:
                 if isinstance(raw, (bytes, bytearray)):
@@ -128,11 +143,22 @@ class BridgeServer:
             self._adapter.refresh_status()
 
     @staticmethod
-    async def _heartbeat(ws) -> None:
+    async def _heartbeat(ws, every: float = HEARTBEAT_SECONDS) -> None:
+        """An app-level ping (the app's silence watchdog sees it) and a WebSocket ping (a dead
+        phone never answers it) together, so the phone's radio wakes once per interval."""
         with contextlib.suppress(Exception):
             while True:
-                await asyncio.sleep(HEARTBEAT_SECONDS)
+                await asyncio.sleep(every)
                 await ws.send(P.ping())
+                ping = getattr(ws, "ping", None)
+                if ping is None:
+                    continue
+                try:
+                    await asyncio.wait_for(await ping(), PONG_TIMEOUT_SECONDS)
+                except asyncio.TimeoutError:
+                    log.info("no pong in %.0f s; closing the glasses socket", PONG_TIMEOUT_SECONDS)
+                    await ws.close(code=1011, reason="keepalive ping timeout")
+                    return
 
     async def _dispatch(self, ws, chat_id, msg, snapshot):
         """Route one client frame to the adapter. PCM lifecycle is managed by
